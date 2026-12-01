@@ -289,6 +289,7 @@ describe('factory approve (AC-068)', { timeout: 60_000 }, () => {
 
     expect(r.code).not.toBe(0);
     expect(r.stderr).toMatch(/could not be read back as yours .*1 through a GitHub App/);
+    expect(r.stderr).toContain('check that gh posts as you (gh auth status) and not through a');
     expect(t.issue(ITEM).labels).not.toContain('owner:approved');
   });
 

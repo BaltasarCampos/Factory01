@@ -75,7 +75,7 @@ export async function postSigned(
   const posted = own.at(-1);
   if (posted === undefined)
     throw new RefusedError(
-      `the record posted on #${String(record.issue)} could not be read back as yours (left out: ${String(otherAccount)} from another account, ${String(viaApp)} through a GitHub App)`,
+      `the record posted on #${String(record.issue)} could not be read back as yours (left out: ${String(otherAccount)} from another account, ${String(viaApp)} through a GitHub App); check that gh posts as you (gh auth status) and not through a GitHub App, then run the command again`,
     );
   const ref = `${project.repo}#${String(record.issue)}/${posted.id}`;
   new NonceLedger(nonceLedgerPath(project.home)).claim(record.nonce, ref);

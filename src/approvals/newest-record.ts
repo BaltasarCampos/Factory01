@@ -1,8 +1,8 @@
 // The earlier record a view diffs from (T030, (131)). Under the Owner's account a comment can be
 // reposted, edited or deleted, so its place among the others says nothing. The view rests on the
 // nonce ledger, which names the comment of every record this laptop signed or verified, and takes
-// the newest by its signed timestamp. It gives that record only when no later one verifies that
-// the ledger lacks; otherwise, or when it cannot be relied on, the view shows the whole.
+// the newest by its signed timestamp. It gives that record only when the ledger knows every record
+// signed as late that verifies; otherwise, or when it cannot be relied on, the view shows the whole.
 import type { ApprovalRecord } from '../model/types.js';
 import type { ReleaseKeys } from './keys.js';
 import type { LedgerLine } from './nonces.js';
