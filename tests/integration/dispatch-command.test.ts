@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -311,6 +312,86 @@ describe('factory dispatch and factory run (contracts/cli.md)', { timeout: 60_00
     const t = setup();
     expect((await t.cli(['dispatch'], { cwd: tempDir('elsewhere-') })).code).toBe(1);
     expect((await t.cli(['dispatch', '--attack-suite'])).code).toBe(2);
+  });
+});
+
+describe('the second copy of the Owner key, read at every pass (T030)', { timeout: 60_000 }, () => {
+  const copy = (home: string) => `${ownerKeyPath(home)}.pub`;
+
+  it.each([
+    [
+      'replaced',
+      'differs from the newest key',
+      (path: string) => {
+        writeFileSync(path, `${other.publicKey}\n`);
+      },
+    ],
+    [
+      'removed',
+      'no second copy of the Owner key is set',
+      (path: string) => {
+        rmSync(path);
+      },
+    ],
+  ])(
+    'a copy %s halts factory dispatch at its pass, with one urgent alert',
+    async (_, why, change) => {
+      const t = setup();
+      change(copy(t.home));
+
+      const r = await t.cli(['dispatch']);
+
+      expect(r.stdout).toMatch(new RegExp(`^halted: .*${why}`));
+      expect(t.local.launches).toEqual([]);
+      expect(t.inbox().map((c) => c.body)).toEqual([
+        expect.stringContaining('urgency=urgent kind=tampering'),
+      ]);
+    },
+  );
+
+  it('a copy replaced during one factory run halts its next pass, and the old key resumes nothing', async () => {
+    const t = setup();
+    // While the first pass's session runs: the Owner replaces the copy, and a holder of the old
+    // key pauses the line and signs a resume for it.
+    t.local.afterStart = () => {
+      writeFileSync(copy(t.home), `${other.publicKey}\n`);
+      const state = readState();
+      const inbox = state.repos[REPO]?.issues.find((i) => i.number === 1);
+      const resume: ApprovalRecord = {
+        ...{ repo: REPO, issue: 1, gate: 'resume', scope: 'line' },
+        ...{ timestamp: '2026-10-01T09:30:00Z', nonce: randomBytes(16).toString('hex') },
+      };
+      const signed = sign(resume, owner.privateKey, { stdinIsTTY: true });
+      inbox?.labels.push('pause:line');
+      inbox?.events.push({
+        ...{ event: 'labeled', label: { name: 'pause:line' }, actor: { login: 'owner' } },
+        created_at: '2026-10-01T09:00:00Z',
+      });
+      inbox?.comments.push({
+        ...{ id: 6000, author: 'owner', createdAt: '2026-10-01T09:30:00Z' },
+        body: renderComment(resume, signed),
+      });
+      seedState(state, process.env.FAKE_GH_STATE);
+    };
+
+    const r = await t.cli(['run']);
+
+    expect(r.stdout).toContain('stopped after 2 passes: the second copy of the Owner key differs');
+    expect(t.local.launches).toHaveLength(1);
+    expect(t.inbox().at(-1)?.body).toContain('urgency=urgent kind=tampering');
+  });
+
+  it('a copy that cannot be read stops the pass, naming it, and alerts no tampering', async () => {
+    const t = setup();
+    rmSync(copy(t.home));
+    mkdirSync(copy(t.home));
+
+    const r = await t.cli(['dispatch']);
+
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain(`cannot read the second copy of the Owner key, ${copy(t.home)}: `);
+    expect(t.local.launches).toEqual([]);
+    expect(t.inbox()).toEqual([]);
   });
 });
 

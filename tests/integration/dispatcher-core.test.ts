@@ -206,7 +206,7 @@ function setup(items: ItemSeed[], options: Setup = {}) {
   const ctx: DispatchContext = {
     projectDir: project.path,
     keysFor: () => keys,
-    secondCopy: options.secondCopy?.() ?? owner.publicKey,
+    secondCopy: options.secondCopy ?? (() => owner.publicKey),
     auditHistory: () => Promise.resolve({ recreated: [] }),
     gatherEvidence: () =>
       Promise.resolve(options.evidence ?? { needsSession: true, intakeComplete: true }),

@@ -61,7 +61,8 @@ describe('factory keygen (T032)', () => {
     const line = `owner namespaces="factory-approve,git" ${pub}`;
     expect(run.stdout).toContain(pub);
     expect(run.stdout).toContain(line);
-    expect(run.stdout).toContain('FACTORY_ALLOWED_SIGNERS');
+    expect(run.stdout).toContain(`reads ${key}.pub as the second copy of your key, at every pass`);
+    expect(run.stdout).not.toContain('FACTORY_ALLOWED_SIGNERS');
 
     const signers = join(run.home, '.factory', 'allowed_signers');
     expect(readFileSync(signers, 'utf8')).toBe(`${line}\n`);
