@@ -1,7 +1,7 @@
 # Contract: local sessions
 
 The lifecycle of a session the local launcher starts (`agents: local` in main's `.factory/config`,
-T061), as the code on main stands after slice 28-5c-5c-1. Every slice that changes it keeps this page
+T061), as the code on main stands after slice 28-5c-5c-2a. Every slice that changes it keeps this page
 current in its notes commit. Code: `src/dispatcher/failures.ts`, `evidence.ts` (`tipState`,
 `spentTip`, `intakeBound`), `dispatch.ts` (`startSession`, `held`, `hold`), `manifest.ts`
 (`testEnded`), `launcher/local.ts` (`launch`, `sessionRunning`, `stillRunning`),
@@ -58,6 +58,10 @@ A missing record is no record. Any other read failure, text that is not JSON, or
 fails these checks stops the pass, naming the file and "delete it, by its path, to start its
 count again"; it never reads as none. `recordSession`, at step 9, refuses the launch for such a
 record instead of stopping the pass.
+
+Each pass also reads the laptop's copy of the Owner key, `~/.factory/keys/approve_ed25519.pub`, at
+its start, for every check in it; only a missing file means no copy, and any other failure to read
+it stops the pass, naming it (slice 28-5c-5c-2a).
 
 ## 2. States
 
