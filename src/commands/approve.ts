@@ -191,7 +191,7 @@ export function viewAt(project: Project, branch: string, commit: string): Branch
 
 /**
  * The newest record `wanted` picks among those this laptop recorded for the item (see
- * `newestRecord`); a recorded comment that is gone or edited alerts once.
+ * `newestRecord`); a recorded comment that is gone or edited alerts once, never a revoked key's.
  */
 async function lastSigned(
   project: Project,
@@ -200,11 +200,11 @@ async function lastSigned(
   wanted: (record: ApprovalRecord) => boolean,
 ): Promise<Newest> {
   const lines = new NonceLedger(nonceLedgerPath(project.home)).on(project.repo, issue);
-  if (lines.length === 0) return { status: 'none' };
   const comments = await listComments(project.repo, issue, project);
   const at = { lines, comments, repo: project.repo, issue, keys, env: project.env };
-  const { newest, lost } = newestRecord(at, wanted);
-  for (const { comment, how } of lost) {
+  const { newest, unread } = newestRecord(at, wanted);
+  for (const { comment, how } of unread) {
+    if (how === 'signed with a revoked key') continue;
     const text = `#${String(issue)}: the approval record this laptop recorded in comment ${visible(comment)} is ${how}: until a newer one is signed, factory approve and factory merge show the whole spec or change instead of a diff; if you did not do this, look into it before signing anything`;
     await alertOnce(project, { urgency: 'urgent', kind: 'tampering', text });
   }

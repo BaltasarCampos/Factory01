@@ -377,6 +377,7 @@ describe('test: waivers (T151, AC-061)', () => {
   it.each([
     ['an older waiver reposted after a newer one changes nothing', 'reposted'],
     ["the newest waiver deleted: the item's whole change, one alert, and it signs", 'deleted'],
+    ["signed waivers and an empty ledger: the item's whole change, with no alert", 'unledgered'],
   ])('T030: %s', async (_, change) => {
     project.checkout(BRANCH);
     const start = project.revParse('HEAD');
@@ -391,20 +392,25 @@ describe('test: waivers (T151, AC-061)', () => {
     const [, older] = all;
     if (older === undefined) throw new Error('no waiver');
     if (change === 'reposted') all.push({ ...older, id: 5000 });
-    else all.pop();
+    if (change === 'deleted') all.pop();
+    if (change === 'unledgered') rmSync(nonceLedgerPath(home));
     seedState(state, process.env.FAKE_GH_STATE);
 
     const r = await approve(waives);
 
     expect(r.code).toBe(0);
-    const deleted = change === 'deleted';
+    const whole = change !== 'reposted';
+    const why = {
+      deleted: 'the record in comment 902 is gone',
+      unledgered: 'lacks the record in comment 901, signed no earlier than any it knows',
+    }[change];
     expect(r.stdout).toContain(
-      deleted
-        ? "the record in comment 902 is gone: showing the item's whole change from its merge base:"
-        : `diff since the waived head ${second}:`,
+      why === undefined
+        ? `diff since the waived head ${second}:`
+        : `${why}: showing the item's whole change from its merge base:`,
     );
     expect(r.stdout).toContain(`> +// three ${change}`);
-    expect(r.stdout.includes(`> +// two ${change}`)).toBe(deleted);
-    expect(inbox()).toHaveLength(deleted ? 1 : 0);
+    expect(r.stdout.includes(`> +// two ${change}`)).toBe(whole);
+    expect(inbox()).toHaveLength(change === 'deleted' ? 1 : 0);
   });
 });

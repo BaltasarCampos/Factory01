@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -72,7 +73,7 @@ const labeled = (name: string, at: string) => ({
 });
 
 /** A comment holding a `spec-approved` record for the item, signed with `keys`. */
-function specApprovedBy(keys: TestKeys, specSha: string) {
+function specApprovedBy(keys: TestKeys, specSha: string, timestamp = '2026-10-01T08:30:00Z') {
   const record: ApprovalRecord = {
     repo: REPO,
     issue: ITEM,
@@ -80,7 +81,7 @@ function specApprovedBy(keys: TestKeys, specSha: string) {
     tier: 2,
     branch: BRANCH,
     spec_sha: specSha,
-    timestamp: '2026-10-01T08:30:00Z',
+    timestamp,
     nonce: newNonce(),
   };
   const body = renderComment(record, sign(record, keys.privateKey, { stdinIsTTY: true }));
@@ -551,8 +552,9 @@ describe('the view rests on the ledger, never on comment order (T030)', { timeou
   const path = 'specs/7-add-login/spec.md';
 
   /** The item with `DOOR` approved, then `SPEC`, which removes its line, an hour later. */
-  async function approvedTwice() {
+  async function approvedTwice(options: Setup = {}) {
     const t = setup({
+      ...options,
       issues: [{ number: ITEM, title: 'Add login', ...approvedItem() }],
       project: (repo) => repo.git(['branch', BRANCH]),
     });
@@ -639,8 +641,59 @@ describe('the view rests on the ledger, never on comment order (T030)', { timeou
     },
   );
 
+  it('the newest comment edited, with a revoked key, into another gate under its nonce', async () => {
+    const t = await approvedTwice({ revoke: 'old' });
+    const forged: ApprovalRecord = {
+      ...{ repo: REPO, issue: ITEM, gate: 'approved', tier: 2, branch: BRANCH },
+      timestamp: '2026-10-01T08:00:00Z',
+      nonce: parse(extractFromComment(t.newer.body).text).nonce,
+    };
+    body(t, renderComment(forged, sign(forged, old.privateKey, { stdinIsTTY: true })));
+
+    const r = await t.approve(DOOR);
+
+    expect(r.stdout).toContain(
+      `comment ${String(t.newer.id)} is signed with a revoked key: showing the full spec`,
+    );
+    expect(r.stdout).not.toContain('changed since the approved blob');
+    expect(t.issue(INBOX).comments).toEqual([]);
+  });
+
+  it.each<[string, (t: Approved) => number]>([
+    [
+      'an empty ledger',
+      (t) => {
+        rmSync(nonceLedgerPath(t.home));
+        return t.older.id;
+      },
+    ],
+    [
+      'a newer record the ledger does not know',
+      () => {
+        const elsewhere = specApprovedBy(owner, 'c'.repeat(40), '2026-10-03T00:00:00Z');
+        comments((all) => all.push({ ...elsewhere, id: 6000 }));
+        return 6000;
+      },
+    ],
+  ])('signed records and %s: the full spec, with no alert', async (_, change) => {
+    const t = await approvedTwice();
+    const id = String(change(t));
+
+    const r = await t.approve(DOOR);
+
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain(
+      `lacks the record in comment ${id}, signed no earlier than any it knows: showing the full spec`,
+    );
+    expect(t.issue(INBOX).comments).toEqual([]);
+  });
+
   it.each([
-    ['signed with a revoked key', ['old'], 'the newest record is signed with a revoked key'],
+    [
+      'signed with a revoked key',
+      ['old'],
+      'the record in comment 901 is signed with a revoked key',
+    ],
     ['tied with another', ['owner', 'owner'], 'two records are signed at 2026-10-01T08:30:00Z'],
   ])('the newest approval %s: the full spec, with no alert', async (_, signers, why) => {
     const item = approvedItem();
