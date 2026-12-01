@@ -16,23 +16,22 @@ import {
   secondCopy,
   type ReleaseKeys,
 } from '../approvals/keys.js';
+import { newestRecord, type Newest } from '../approvals/newest-record.js';
 import { NonceLedger, nonceLedgerPath } from '../approvals/nonces.js';
 import {
-  extractFromComment,
   headBound,
   signableTestTarget,
   newNonce,
-  parse,
   RecordError,
   recordTimestamp,
   renderComment,
   serialise,
 } from '../approvals/record.js';
 import { ownerKeyPath, sign } from '../approvals/sign.js';
-import { specBlobSha, verifyGate, verifySignature } from '../approvals/verify.js';
+import { specBlobSha, verifyGate } from '../approvals/verify.js';
 import type { CommandContext } from '../cli/commands.js';
 import { covers, weakened, type WeakFinding } from '../ci/weakened.js';
-import { inHistory, resignView } from '../git/diff.js';
+import { inHistory, resignView, wholeChange } from '../git/diff.js';
 import { ledgerPath } from '../git/history.js';
 import { briefMerged, verifiedMerges } from '../git/merges.js';
 import { ExitCode, RefusedError, UsageError } from '../cli/env.js';
@@ -44,7 +43,7 @@ import { timeline } from '../github/timeline.js';
 import { itemBranch, slugify } from '../model/naming.js';
 import type { ApprovalGate, ApprovalRecord, Tier } from '../model/types.js';
 import { configOnMain } from '../model/config.js';
-import { alert } from '../notify/inbox.js';
+import { alert, alertOnce } from '../notify/inbox.js';
 import { buildSummary, visible, type SummaryFacts } from '../notify/summary.js';
 import { projectHere } from './pause.js';
 
@@ -191,8 +190,30 @@ export function viewAt(project: Project, branch: string, commit: string): Branch
 }
 
 /**
- * The diff from the spec the Owner last approved for this item (a signed `spec-approved` record,
- * checked by signature alone since a changed spec makes it stale) to the one about to be signed.
+ * The newest record `wanted` picks among those this laptop recorded for the item (see
+ * `newestRecord`); a recorded comment that is gone or edited alerts once.
+ */
+async function lastSigned(
+  project: Project,
+  issue: number,
+  keys: ReleaseKeys,
+  wanted: (record: ApprovalRecord) => boolean,
+): Promise<Newest> {
+  const lines = new NonceLedger(nonceLedgerPath(project.home)).on(project.repo, issue);
+  if (lines.length === 0) return { status: 'none' };
+  const comments = await listComments(project.repo, issue, project);
+  const at = { lines, comments, repo: project.repo, issue, keys, env: project.env };
+  const { newest, lost } = newestRecord(at, wanted);
+  for (const { comment, how } of lost) {
+    const text = `#${String(issue)}: the approval record this laptop recorded in comment ${visible(comment)} is ${how}: until a newer one is signed, factory approve and factory merge show the whole spec or change instead of a diff; if you did not do this, look into it before signing anything`;
+    await alertOnce(project, { urgency: 'urgent', kind: 'tampering', text });
+  }
+  return newest;
+}
+
+/**
+ * The diff from the spec the Owner last approved for this item (checked by signature alone, since
+ * a changed spec makes it stale) to the one about to be signed.
  */
 async function previousSpec(
   project: Project,
@@ -200,23 +221,13 @@ async function previousSpec(
   blob: string,
   keys: ReleaseKeys,
 ): Promise<SummaryFacts['previousSpec']> {
-  const comments = await listComments(project.repo, issue, project);
-  for (const comment of [...comments].reverse()) {
-    let record: ApprovalRecord;
-    try {
-      const signed = extractFromComment(comment.body);
-      record = parse(signed.text);
-      if (record.gate !== 'spec-approved' || record.repo !== project.repo) continue;
-      if (record.issue !== issue || !verifySignature(signed, keys, project.env)) continue;
-    } catch {
-      continue;
-    }
-    const old = record.spec_sha ?? '';
-    if (old === blob) return { blob: old, diff: '' };
-    const diff = git(project, ['diff', '--no-ext-diff', '--no-textconv', old, blob]);
-    return { blob: old, diff: diff.status === 0 ? diff.stdout.replace(/\n$/, '') : undefined };
-  }
-  return undefined;
+  const last = await lastSigned(project, issue, keys, (r) => r.gate === 'spec-approved');
+  if (last.status === 'none') return undefined;
+  if (last.status === 'unreliable') return { why: last.why };
+  const old = last.record.spec_sha ?? '';
+  if (old === blob) return { blob: old, diff: '' };
+  const diff = git(project, ['diff', '--no-ext-diff', '--no-textconv', old, blob]);
+  return { blob: old, diff: diff.status === 0 ? diff.stdout.replace(/\n$/, '') : undefined };
 }
 
 interface Gathered {
@@ -259,31 +270,24 @@ async function resignFrom(
   keys: ReleaseKeys,
   main: string,
 ): Promise<SummaryFacts['resign']> {
-  const comments = await listComments(project.repo, issue, project);
-  for (const comment of [...comments].reverse()) {
-    let record: ApprovalRecord;
-    try {
-      const signed = extractFromComment(comment.body);
-      record = parse(signed.text);
-      if (record.gate !== 'waiver' || record.waives !== waives) continue;
-      if (record.repo !== project.repo || record.issue !== issue) continue;
-      if (!verifySignature(signed, keys, project.env)) continue;
-    } catch {
-      continue;
-    }
-    const waived = record.head ?? '';
-    if (waived === head) return undefined;
-    // No fetch: the head's own history decides, and a fetch that fails must not read as a rewrite.
-    const env = project.env ?? process.env;
-    if (!inHistory(project.cwd, waived, head, env)) {
-      // Branches only gain commits: a waived head outside the head's history is a rewrite (T178).
-      const text = `#${String(issue)}: the head ${waived.slice(0, 12)} that ${waives} was waived at is not in the history of the PR head ${head.slice(0, 12)}: the branch was rewritten`;
-      await alert(project, { urgency: 'urgent', kind: 'tampering', text });
-      throw new RefusedError(`${text}; nothing was signed, and the Owner inbox has an alert`);
-    }
-    return { head: waived, ...resignView(project.cwd, main, waived, head, env) };
+  const wanted = (r: ApprovalRecord) => r.gate === 'waiver' && r.waives === waives;
+  const last = await lastSigned(project, issue, keys, wanted);
+  if (last.status === 'none') return undefined;
+  const env = project.env ?? process.env;
+  if (last.status === 'unreliable') {
+    const text = wholeChange(project.cwd, main, head, env);
+    return { kind: 'whole', why: last.why, text };
   }
-  return undefined;
+  const waived = last.record.head ?? '';
+  if (waived === head) return undefined;
+  // No fetch: the head's own history decides, and a fetch that fails must not read as a rewrite.
+  if (!inHistory(project.cwd, waived, head, env)) {
+    // Branches only gain commits: a waived head outside the head's history is a rewrite (T178).
+    const text = `#${String(issue)}: the head ${waived.slice(0, 12)} that ${waives} was waived at is not in the history of the PR head ${head.slice(0, 12)}: the branch was rewritten`;
+    await alert(project, { urgency: 'urgent', kind: 'tampering', text });
+    throw new RefusedError(`${text}; nothing was signed, and the Owner inbox has an alert`);
+  }
+  return { head: waived, ...resignView(project.cwd, main, waived, head, env) };
 }
 
 /** A head-bound waiver binds the PR head; it must be the very commit the summary was read at. */

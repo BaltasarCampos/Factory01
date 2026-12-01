@@ -29,6 +29,12 @@ export function nonceLedgerPath(home: string): string {
   return join(home, '.factory', 'nonces.log');
 }
 
+/** A ledger line: a record's nonce and the id of the comment it was first seen on. */
+export interface LedgerLine {
+  nonce: string;
+  comment: string;
+}
+
 /** `~/.factory/nonces.log`: one `<nonce> <ref>` line per nonce, append only. */
 export class NonceLedger {
   constructor(readonly path: string) {}
@@ -47,6 +53,14 @@ export class NonceLedger {
       else if (line !== '' && !m) throw new Error(`${this.path}: malformed line: ${line}`);
     }
     return map;
+  }
+
+  /** The lines naming a comment on this issue, in the order they were recorded. */
+  on(repo: string, issue: number): LedgerLine[] {
+    const prefix = `${repo}#${String(issue)}/`.toLowerCase();
+    return [...this.entries()].flatMap(([nonce, ref]) =>
+      ref.toLowerCase().startsWith(prefix) ? [{ nonce, comment: ref.slice(prefix.length) }] : [],
+    );
   }
 
   /**

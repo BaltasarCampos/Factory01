@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { ReleaseKeys } from '../../src/approvals/keys.js';
 import { NonceLedger, nonceLedgerPath } from '../../src/approvals/nonces.js';
-import { renderComment } from '../../src/approvals/record.js';
+import { extractFromComment, parse, renderComment } from '../../src/approvals/record.js';
 import { sign } from '../../src/approvals/sign.js';
 import { verifyGate } from '../../src/approvals/verify.js';
 import { serialiseManifest } from '../../src/install/manifest.js';
@@ -789,6 +789,10 @@ function staleWaiver(
       posted(902, itemRecord('waiver', { waives, head }), T_WAIVER),
     ],
   });
+  // The laptop signed that waiver, so its nonce ledger names it.
+  const signed = itemThread().comments.find((c) => c.id === '902')?.body ?? '';
+  const { nonce } = parse(extractFromComment(signed).text);
+  new NonceLedger(nonceLedgerPath(t.home)).claim(nonce, `${REPO}#${String(ITEM)}/902`);
   t.repo.checkout(ITEM_BRANCH);
   // Verify ran again on the moved head (T179), so its reports are current there.
   const reports = {
@@ -994,6 +998,18 @@ describe('factory merge: the approval chain (T068, slice 22a-2)', { timeout: 240
     // Not re-signed, so it does not count, and the weakened check decides.
     expect(r.stderr).toContain(`${WEAK}: passed at the base, skipped at the head; covered by none`);
     expect(itemThread().comments).toHaveLength(before);
+  });
+
+  it('a re-sign shows the whole change when a recorded comment is gone since (T030)', async () => {
+    const { t } = staleWaiver(WEAK);
+    new NonceLedger(nonceLedgerPath(t.home)).claim('f'.repeat(32), `${REPO}#${String(ITEM)}/777`);
+
+    const r = await t.cli(['merge', String(ITEM_PR)], { answers: ['n'] });
+
+    expect(r.stdout).toContain(
+      "the record in comment 777 is gone: showing the item's whole change from its merge base:",
+    );
+    expect(r.stdout).not.toContain('diff since the waived head');
   });
 
   it('re-signs a stale test: waiver at the checked head with a fresh owner:waiver, and the new record verifies', async () => {
