@@ -4,11 +4,12 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { nonceLedgerPath } from '../../src/approvals/nonces.js';
+import { NonceLedger, nonceLedgerPath } from '../../src/approvals/nonces.js';
 import { extractFromComment, newNonce, parse, renderComment } from '../../src/approvals/record.js';
 import { ownerKeyPath, sign } from '../../src/approvals/sign.js';
 import { verifySignature } from '../../src/approvals/verify.js';
@@ -72,7 +73,7 @@ const labeled = (name: string, at: string) => ({
 });
 
 /** A comment holding a `spec-approved` record for the item, signed with `keys`. */
-function specApprovedBy(keys: TestKeys, specSha: string) {
+function specApprovedBy(keys: TestKeys, specSha: string, timestamp = '2026-10-01T08:30:00Z') {
   const record: ApprovalRecord = {
     repo: REPO,
     issue: ITEM,
@@ -80,7 +81,7 @@ function specApprovedBy(keys: TestKeys, specSha: string) {
     tier: 2,
     branch: BRANCH,
     spec_sha: specSha,
-    timestamp: '2026-10-01T08:30:00Z',
+    timestamp,
     nonce: newNonce(),
   };
   const body = renderComment(record, sign(record, keys.privateKey, { stdinIsTTY: true }));
@@ -288,6 +289,7 @@ describe('factory approve (AC-068)', { timeout: 60_000 }, () => {
 
     expect(r.code).not.toBe(0);
     expect(r.stderr).toMatch(/could not be read back as yours .*1 through a GitHub App/);
+    expect(r.stderr).toContain('check that gh posts as you (gh auth status) and not through a');
     expect(t.issue(ITEM).labels).not.toContain('owner:approved');
   });
 
@@ -543,6 +545,184 @@ describe('factory approve (AC-068)', { timeout: 60_000 }, () => {
     expect(t.issue(ITEM).comments).toEqual([]);
     expect(t.issue(ITEM).labels).not.toContain('owner:approved');
     expect(existsSync(nonceLedgerPath(t.home))).toBe(false);
+  });
+});
+
+describe('the view rests on the ledger, never on comment order (T030)', { timeout: 60_000 }, () => {
+  const DOOR = SPEC.replace('- Social login.', '- Social login.\n- A back door.');
+  const path = 'specs/7-add-login/spec.md';
+
+  /** The item with `DOOR` approved, then `SPEC`, which removes its line, an hour later. */
+  async function approvedTwice(options: Setup = {}) {
+    const t = setup({
+      ...options,
+      issues: [{ number: ITEM, title: 'Add login', ...approvedItem() }],
+      project: (repo) => repo.git(['branch', BRANCH]),
+    });
+    const approve = (spec: string) => {
+      t.project.checkout(BRANCH);
+      t.project.commit({ [path]: spec }, 'spec');
+      t.project.push(BRANCH);
+      t.project.checkout('main');
+      t.clock.advance(3_600_000);
+      return t.cli(['approve', String(ITEM), 'spec']);
+    };
+    expect((await approve(DOOR)).code).toBe(0);
+    expect((await approve(SPEC)).code).toBe(0);
+    const [, older, newer] = t.issue(ITEM).comments;
+    if (older === undefined || newer === undefined) throw new Error('no approvals');
+    return { ...t, approve, older, newer };
+  }
+  const comments = (change: (all: FakeIssue['comments']) => void) => {
+    editRepo((repo) => {
+      change(repo.issues.find((i) => i.number === ITEM)?.comments ?? []);
+    });
+  };
+
+  it('an older approval reposted after a newer one changes nothing', async () => {
+    const t = await approvedTwice();
+    comments((all) => all.push({ ...t.older, id: 5000, createdAt: '2026-10-03T00:00:00Z' }));
+
+    const r = await t.approve(DOOR);
+
+    expect(r.stdout).toContain('> +- A back door.');
+    expect(t.issue(INBOX).comments).toEqual([]);
+  });
+
+  type Approved = Awaited<ReturnType<typeof approvedTwice>>;
+  const body = (t: Approved, text: string) => {
+    comments((all) => {
+      for (const c of all) if (c.id === t.newer.id) c.body = text;
+    });
+    return t.newer.id;
+  };
+  it.each<[string, string, (t: Approved) => number]>([
+    [
+      'deleted',
+      'gone',
+      (t) => {
+        comments((all) =>
+          all.splice(
+            all.findIndex((c) => c.id === t.newer.id),
+            1,
+          ),
+        );
+        return t.newer.id;
+      },
+    ],
+    ['edited', 'edited', (t) => body(t, t.newer.body.replace('tier: 2', 'tier: 3'))],
+    ['overwritten with the older record', 'edited', (t) => body(t, t.older.body)],
+    [
+      'followed in the ledger by a record, of any gate, whose comment is gone',
+      'gone',
+      (t) => {
+        new NonceLedger(nonceLedgerPath(t.home)).claim('f'.repeat(32), `${REPO}#7/777`);
+        return 777;
+      },
+    ],
+  ])(
+    'the newest approval %s: the full spec, one alert, and signing goes on',
+    async (_, how, hurt) => {
+      const t = await approvedTwice();
+      const id = String(hurt(t));
+
+      const r = await t.approve(DOOR);
+
+      expect(r.code).toBe(0);
+      expect(r.stdout).toContain(`the record in comment ${id} is ${how}: showing the full spec`);
+      expect(r.stdout).toContain('> - A back door.');
+      expect(r.stdout).not.toContain('changed since the approved blob');
+      // The next view diffs from the approval just signed, and the same loss stays quiet.
+      expect((await t.approve(SPEC)).stdout).toContain('> -- A back door.');
+      expect(t.issue(INBOX).comments.map((c) => c.body)).toEqual([
+        expect.stringMatching(
+          new RegExp(`urgency=urgent kind=tampering -->\n\n#7: .*comment ${id} is ${how}:`),
+        ),
+      ]);
+    },
+  );
+
+  it('the newest comment edited, with a revoked key, into another gate under its nonce', async () => {
+    const t = await approvedTwice({ revoke: 'old' });
+    const forged: ApprovalRecord = {
+      ...{ repo: REPO, issue: ITEM, gate: 'approved', tier: 2, branch: BRANCH },
+      timestamp: '2026-10-01T08:00:00Z',
+      nonce: parse(extractFromComment(t.newer.body).text).nonce,
+    };
+    body(t, renderComment(forged, sign(forged, old.privateKey, { stdinIsTTY: true })));
+
+    const r = await t.approve(DOOR);
+
+    expect(r.stdout).toContain(
+      `comment ${String(t.newer.id)} is signed with a revoked key: showing the full spec`,
+    );
+    expect(r.stdout).not.toContain('changed since the approved blob');
+    expect(t.issue(INBOX).comments).toEqual([]);
+  });
+
+  it.each<[string, (t: Approved) => number]>([
+    [
+      'an empty ledger',
+      (t) => {
+        rmSync(nonceLedgerPath(t.home));
+        return t.older.id;
+      },
+    ],
+    [
+      'a newer record the ledger does not know',
+      () => {
+        const elsewhere = specApprovedBy(owner, 'c'.repeat(40), '2026-10-03T00:00:00Z');
+        comments((all) => all.push({ ...elsewhere, id: 6000 }));
+        return 6000;
+      },
+    ],
+  ])('signed records and %s: the full spec, with no alert', async (_, change) => {
+    const t = await approvedTwice();
+    const id = String(change(t));
+
+    const r = await t.approve(DOOR);
+
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain(
+      `lacks the record in comment ${id}, signed no earlier than any it knows: showing the full spec`,
+    );
+    expect(t.issue(INBOX).comments).toEqual([]);
+  });
+
+  it.each([
+    [
+      'signed with a revoked key',
+      ['old'],
+      'the record in comment 901 is signed with a revoked key',
+    ],
+    ['tied with another', ['owner', 'owner'], 'two records are signed at 2026-10-01T08:30:00Z'],
+  ])('the newest approval %s: the full spec, with no alert', async (_, signers, why) => {
+    const item = approvedItem();
+    const seeded = signers.map((who, i) => ({
+      ...specApprovedBy(who === 'old' ? old : owner, 'c'.repeat(40)),
+      id: 901 + i,
+    }));
+    const issue = { number: ITEM, title: 'Add login', ...item };
+    const t = setup({
+      issues: [{ ...issue, comments: [...item.comments, ...seeded] }],
+      revoke: 'old',
+      project: (repo) => {
+        repo.checkout(BRANCH, { create: true });
+        repo.commit({ [path]: SPEC }, 'spec');
+        repo.push();
+        repo.checkout('main');
+      },
+    });
+    for (const c of seeded) {
+      const { nonce } = parse(extractFromComment(c.body).text);
+      new NonceLedger(nonceLedgerPath(t.home)).claim(nonce, `${REPO}#7/${String(c.id)}`);
+    }
+
+    const r = await t.cli(['approve', String(ITEM), 'spec']);
+
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain(`${why}: showing the full spec`);
+    expect(t.issue(INBOX).comments).toEqual([]);
   });
 });
 

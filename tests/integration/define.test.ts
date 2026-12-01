@@ -610,7 +610,7 @@ describe('dispatcher waits for the Define merge (AC-006, AC-064)', { timeout: 60
     const ctx: DispatchContext = {
       projectDir: r.path,
       keysFor: () => keys,
-      secondCopy: owner.publicKey,
+      secondCopy: () => owner.publicKey,
       auditHistory: () => Promise.resolve({ recreated: [] }),
       gatherEvidence: () => Promise.resolve({ needsSession: true, intakeComplete: true }),
       launchers: { local, cloud: new FakeLauncher('cloud') },

@@ -147,7 +147,7 @@ export function setup(options: Setup = {}) {
   const ctx: DispatchContext = {
     projectDir: project.path,
     keysFor: () => keys,
-    secondCopy: owner.publicKey,
+    secondCopy: () => owner.publicKey,
     auditHistory: () => Promise.resolve({ recreated: [] }),
     gatherEvidence: gatherEvidence(evidence),
     launchers: { local, cloud },

@@ -262,6 +262,12 @@ const READ_FLAGS = [
   ...['--diff-algorithm=myers', '--no-indent-heuristic', '-U3'],
 ];
 
+/** The whole change at `head` from its merge base with `main`, read as `resignView` reads. */
+export function wholeChange(repo: string, main: string, head: string, env = process.env): string {
+  const base = mergeBase(repo, main, head, env);
+  return git(repo, ['diff', ...READ_FLAGS, base, head], env).toString('utf8');
+}
+
 /** What changed since a waived head, as `approve` and `merge` show it before a re-sign. */
 export type ResignView = { kind: 'diff'; text: string } | { kind: 'interdiff'; text: string };
 

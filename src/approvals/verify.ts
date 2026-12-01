@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { RefusedError } from '../cli/env.js';
 import type { ApprovalGate, ApprovalRecord, StationName, Tier } from '../model/types.js';
 import { checkSecondCopy, type ReleaseKeys } from './keys.js';
 import { firstUses, type NonceLedger } from './nonces.js';
@@ -71,27 +72,43 @@ export interface GateCheck {
 const fail = (kind: FailureKind, reason: string): Failure => ({ ok: false, kind, reason });
 const time = (iso: string) => Date.parse(iso);
 
-/** Step 4: `ssh-keygen -Y verify` over the record bytes, decided by exit code only. */
-export function verifySignature(
-  signed: SignedText,
-  keys: ReleaseKeys,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
+function runVerify(signed: SignedText, keys: ReleaseKeys, env: NodeJS.ProcessEnv) {
   const dir = mkdtempSync(join(tmpdir(), 'factory-verify-'));
   try {
     const sig = join(dir, 'record.sig');
     writeFileSync(sig, signed.signature);
     const args = ['-Y', 'verify', '-n', RECORD_NAMESPACE, '-I', 'owner'];
     args.push('-f', keys.allowedSigners, '-r', keys.revokedKeys, '-s', sig);
-    const result = spawnSync('ssh-keygen', args, {
+    return spawnSync('ssh-keygen', args, {
       input: signed.text,
       env,
       stdio: ['pipe', 'ignore', 'ignore'],
     });
-    return result.error === undefined && result.status === 0;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** Step 4: `ssh-keygen -Y verify` over the record bytes, decided by exit code only. */
+export function verifySignature(
+  signed: SignedText,
+  keys: ReleaseKeys,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const result = runVerify(signed, keys, env);
+  return result.error === undefined && result.status === 0;
+}
+
+/** As `verifySignature`, but an `ssh-keygen` that cannot run, or is killed, is an error. */
+export function signatureHolds(
+  signed: SignedText,
+  keys: ReleaseKeys,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const { error, status } = runVerify(signed, keys, env);
+  if (error !== undefined || status === null)
+    throw new RefusedError(`cannot run ssh-keygen: ${error?.message ?? 'killed'}`);
+  return status === 0;
 }
 
 /** Step 5: a record's fields against the item; undefined when they match. */

@@ -42,7 +42,7 @@ export async function projectDispatch(
   const context: DispatchContext = {
     projectDir: ctx.cwd,
     keysFor,
-    secondCopy: secondCopy(ctx.env, project.home),
+    secondCopy: () => secondCopy(ctx.env, project.home),
     auditHistory: (_config, history) =>
       Promise.resolve(auditMain(ctx.cwd, 'origin/main', history, ctx.env)),
     gatherEvidence: gatherEvidence({

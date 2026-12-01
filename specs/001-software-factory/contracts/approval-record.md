@@ -40,6 +40,8 @@ event log is untrusted telemetry, and the record verifies from the comment (Owne
    (never from a pull request's copy). Reject unless the second copy equals the newest key.
    The second copy is the routine's `FACTORY_ALLOWED_SIGNERS` in the cloud, and on the laptop
    the public half of the key it currently signs with (`~/.factory/keys/approve_ed25519.pub`).
+   Only a missing laptop file means no second copy: any other failure to read it stops with an
+   error naming it. The dispatcher reads the second copy at the start of every pass.
    If the newest key changed through a signed upgrade merge and the second copy still holds
    the previous key, report **key rotation pending** instead of tampering (AC-072, AC-084).
 4. `ssh-keygen -Y verify -n factory-approve -I owner -f <allowed_signers> -r <revoked_keys>

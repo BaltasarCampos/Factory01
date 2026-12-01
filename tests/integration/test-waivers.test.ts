@@ -3,9 +3,10 @@
 // waiver covers exactly the findings it names there, and re-signing shows what changed since the
 // waived head. One project serves every case, so one weakened run per head serves them all; the
 // cases at the end move the branch and main, so they run last and in order.
-import { chmodSync, copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { NonceLedger, nonceLedgerPath } from '../../src/approvals/nonces.js';
 import { extractFromComment, newNonce, parse, renderComment } from '../../src/approvals/record.js';
 import { ownerKeyPath, sign } from '../../src/approvals/sign.js';
 import { verifySignature } from '../../src/approvals/verify.js';
@@ -105,21 +106,28 @@ const comment = (id: number, record: ApprovalRecord) => ({
   createdAt: AT,
 });
 
-/** A fresh GitHub: the approved item, its PR at `head`, and any earlier waiver records. */
-function seed(head: string, earlierWaiver?: { waives: string; head: string }) {
+/**
+ * A fresh GitHub: the approved item, its PR at `head`, and any earlier waiver records, an hour
+ * apart, each in the nonce ledger of the laptop that signed it.
+ */
+function seed(head: string, ...earlier: { waives: string; head: string }[]) {
   const approved: ApprovalRecord = {
     ...{ repo: REPO, issue: ITEM, gate: 'approved', tier: 2, branch: BRANCH },
     ...{ timestamp: AT, nonce: newNonce() },
   };
   const comments = [comment(900, approved)];
-  if (earlierWaiver !== undefined)
-    comments.push(
-      comment(901, {
-        ...{ repo: REPO, issue: ITEM, gate: 'waiver', tier: 2, branch: BRANCH },
-        ...earlierWaiver,
-        ...{ timestamp: AT, nonce: newNonce() },
-      }),
+  // This GitHub's own ledger: an earlier row's lines would name comments that are not on it.
+  rmSync(nonceLedgerPath(home), { force: true });
+  earlier.forEach((waiver, i) => {
+    const nonce = newNonce();
+    const timestamp = `2026-10-01T1${String(i)}:00:00Z`;
+    const item = { repo: REPO, issue: ITEM, tier: 2, branch: BRANCH } as const;
+    comments.push(comment(901 + i, { ...item, gate: 'waiver', ...waiver, timestamp, nonce }));
+    new NonceLedger(nonceLedgerPath(home)).claim(
+      nonce,
+      `${REPO}#${String(ITEM)}/${String(901 + i)}`,
     );
+  });
   const labels = ['owner:approved', 'owner:waiver', 'tier:2'].map((name) => ({
     name,
     color: 'ededed',
@@ -364,5 +372,45 @@ describe('test: waivers (T151, AC-061)', () => {
     expect(r.code).toBe(0);
     expect(inbox()).toEqual([]);
     expect(posted().head).toBe(head);
+  });
+
+  it.each([
+    ['an older waiver reposted after a newer one changes nothing', 'reposted'],
+    ["the newest waiver deleted: the item's whole change, one alert, and it signs", 'deleted'],
+    ["signed waivers and an empty ledger: the item's whole change, with no alert", 'unledgered'],
+  ])('T030: %s', async (_, change) => {
+    project.checkout(BRANCH);
+    const start = project.revParse('HEAD');
+    const second = project.commit({ [`src/two-${change}.ts`]: `// two ${change}\n` }, 'two');
+    const third = project.commit({ [`src/three-${change}.ts`]: `// three ${change}\n` }, 'three');
+    project.push(BRANCH);
+    project.checkout('main');
+    const waives = 'test:tests/calc.test.ts#adds';
+    seed(third, { waives, head: start }, { waives, head: second });
+    const state = readState();
+    const all = state.repos[REPO]?.issues.find((i) => i.number === ITEM)?.comments ?? [];
+    const [, older] = all;
+    if (older === undefined) throw new Error('no waiver');
+    if (change === 'reposted') all.push({ ...older, id: 5000 });
+    if (change === 'deleted') all.pop();
+    if (change === 'unledgered') rmSync(nonceLedgerPath(home));
+    seedState(state, process.env.FAKE_GH_STATE);
+
+    const r = await approve(waives);
+
+    expect(r.code).toBe(0);
+    const whole = change !== 'reposted';
+    const why = {
+      deleted: 'the record in comment 902 is gone',
+      unledgered: 'lacks the record in comment 901, signed no earlier than any it knows',
+    }[change];
+    expect(r.stdout).toContain(
+      why === undefined
+        ? `diff since the waived head ${second}:`
+        : `${why}: showing the item's whole change from its merge base:`,
+    );
+    expect(r.stdout).toContain(`> +// three ${change}`);
+    expect(r.stdout.includes(`> +// two ${change}`)).toBe(whole);
+    expect(inbox()).toHaveLength(change === 'deleted' ? 1 : 0);
   });
 });

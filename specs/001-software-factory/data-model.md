@@ -156,14 +156,27 @@ record's `head` and the summary all come from that commit, and a waiver covering
 is refused. Any new finding at a later head makes the waiver stale, to re-sign, never covered.
 
 To re-sign a head-bound waiver (`gate:` code gate or `test:`), the summary shows the diff since
-the waived head when the merge base did not move, else the interdiff of the item's own changes:
-both cumulative patches (old merge base to waived head, new merge base to head) made through
+the waived head when the merge base did not move, else the interdiff of the item's own changes
+(the waived head is the one in the record § Earlier records gives; with none to rely on, the
+summary shows the item's whole change from its merge base). The interdiff compares
+both cumulative patches (old merge base to waived head, new merge base to head), made through
 `safeGit` with `--no-color --no-ext-diff --no-textconv --text --no-renames --diff-algorithm=myers
 -U3`, then compared with `git diff --no-index --text` and `core.attributesFile=/dev/null` in a temp
 folder outside any repository, so no attributes or config apply. Moved hunk headers and context from main are acceptable noise. Branches only gain commits, so
 a waived head that is not in the clone, or not an ancestor of the head, means the branch was
 rewritten: the re-sign refuses and `factory approve` posts an urgent `tampering` alert (T178). (`git range-diff` is not used: git 2.39.5 drops `--text` for the patches it compares, and
 shows a commit added after the waived head by its subject only.)
+
+### Earlier records
+
+A spec re-approval and a waiver re-sign diff from the Owner's earlier record, never one chosen by
+comment order, since anyone posting as the Owner can repost, edit or delete a comment. It is the
+newest by signed time among the records the laptop's nonce ledger names for the item. The view shows
+the whole instead, the full spec or the item's change from its merge base, when a ledger line after it
+is gone, edited or under a revoked key (its gate and time are then unknown, so it counts for every
+view of the item), when two share its time, or when a record signed as late verifies and the ledger
+lacks it. A gone or edited comment raises one urgent `tampering` alert. None of this refuses to sign,
+and the ledger keeps every line (T030; Owner decisions 2026-11-28 and 2026-12-01).
 
 ## Pull request merge checks
 
@@ -258,7 +271,7 @@ missing the summary says "unavailable (telemetry missing)" and goes on.
 | Gate | What changed | Spec mapping | Tests and review | Usage spent | Known risks |
 |------|--------------|--------------|------------------|-------------|-------------|
 | Item approval (`approve <issue>`) | R: the request (issue title and body) | — | — | S: estimate for the proposed lane and weekly headroom left | R: the tier (the proposed `tier:` label or `--tier`); other labels shown only if present |
-| Spec approval (`approve <issue> spec`) | R: first approval — Problem and Affected areas; re-approval — `spec.md` diff from the previously approved blob to the one signed | R: each `AC-###` listed; none → refuse | — | S | R: tier; at tier 3 the spec's Risks section (none → refuse) |
+| Spec approval (`approve <issue> spec`) | R: first approval — Problem and Affected areas; re-approval — `spec.md` diff from the previously approved blob to the one signed, or the full spec (§ Earlier records) | R: each `AC-###` listed; none → refuse | — | S | R: tier; at tier 3 the spec's Risks section (none → refuse) |
 | Waiver, pre-build `gate:` | R: target | — | — | S | R: tier |
 | Waiver, code `gate:` | R: target; PR head (= the commit read); diffstat since the merge base; after the head moved, the diff since the waived head, or the interdiff of the item's own changes when the merge base moved, and a re-sign refused when the waived head is gone (T151, T178) | R: each `AC-###` → its test tasks | R: the waived gate's result | S | R: tier; what the waiver lets through, computed from the waived check (for `red-green`, the criteria whose tests do not go from failing to passing) |
 | Waiver, other targets (`finding:`, `dep:`, `check:`) | R: target | — | — | — | R: what stays unfixed or accepted |

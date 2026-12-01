@@ -10,7 +10,7 @@ import {
   releaseKeys,
   type ReleaseKeys,
 } from '../../src/approvals/keys.js';
-import { firstUses, NonceLedger } from '../../src/approvals/nonces.js';
+import { firstUses, NonceLedger, nonceLedgerPath } from '../../src/approvals/nonces.js';
 import {
   extractFromComment,
   FIELD_ORDER,
@@ -25,6 +25,7 @@ import {
 } from '../../src/approvals/record.js';
 import { sign, SigningError } from '../../src/approvals/sign.js';
 import {
+  signatureHolds,
   specBlobSha,
   verifyGate,
   verifySignature,
@@ -527,6 +528,25 @@ describe('record verification (T033, contracts/approval-record.md steps 3–6)',
         false,
       );
       expect(verifySignature(signed, keys, fake('Could not verify signature.', 0))).toBe(true);
+    });
+
+    it('an ssh-keygen that cannot run is an error, never a bad signature (T030)', () => {
+      const signed = extractFromComment(post(VALID.approved, owner, 0).body);
+      expect(signatureHolds(signed, keys)).toBe(true);
+      expect(() => signatureHolds(signed, keys, { PATH: tempDir() })).toThrow(
+        /cannot run ssh-keygen/,
+      );
+    });
+
+    it('the ledger gives only the lines of the issue asked, in their order (T030)', () => {
+      const ledger = new NonceLedger(nonceLedgerPath(tempDir()));
+      for (const [nonce, ref] of [
+        ['a', 'Owner/Project#7/IC_1'],
+        ['b', 'owner/project#70/IC_2'],
+        ['c', 'owner/project#7/IC_3'],
+      ] as const)
+        ledger.claim(nonce.repeat(32), ref);
+      expect(ledger.on('owner/project', 7).map((l) => l.comment)).toEqual(['IC_1', 'IC_3']);
     });
 
     it('fails every record when the second copy is not the newest key (AC-072)', () => {

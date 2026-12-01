@@ -96,13 +96,20 @@ export function checkSecondCopy(
   };
 }
 
-/** Cloud: the routine variable. Laptop: the public half of the key it signs with. */
+/**
+ * Cloud: the routine variable. Laptop: the public half of the key it signs with. Only a missing
+ * file means no copy: any other failure to read it stops, naming it, never reading as tampering.
+ */
 export function secondCopy(env: NodeJS.ProcessEnv, home: string): string | undefined {
   if (env[CLOUD_MARKER] !== undefined) return env[SECOND_COPY_VAR];
+  const path = `${ownerKeyPath(home)}.pub`;
   try {
-    return readFileSync(`${ownerKeyPath(home)}.pub`, 'utf8');
-  } catch {
-    return undefined;
+    return readFileSync(path, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw new KeyError(
+      `cannot read the second copy of the Owner key, ${path}: ${(err as Error).message}`,
+    );
   }
 }
 

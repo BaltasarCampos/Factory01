@@ -134,7 +134,8 @@ export interface DispatchContext {
   mainRef?: string;
   /** Key lists of a release pinned on main (src/approvals/keys.ts `releaseKeysFor`). */
   keysFor: KeysFor;
-  secondCopy: string | undefined;
+  /** Read once at the start of every pass, for every check in it (T030). */
+  secondCopy: () => string | undefined;
   previousNewest?: string;
   /** src/dispatcher/history-audit.ts `auditMain` over the pass's walk of main. */
   auditHistory: (config: ProjectConfig, main: MainMerges) => Promise<HistoryAudit>;
@@ -315,6 +316,8 @@ export async function dispatchOnce(ctx: DispatchContext): Promise<PassResult> {
   const alertOnce = (input: NewAlert) => raiseOnce(inbox, input);
   // Before main is verified, so a halted or paused line still sends its urgent emails (T030).
   await retryEmails(inbox);
+  // Each pass, so a run already going stops trusting a key the Owner replaced or moved aside.
+  const secondCopy = ctx.secondCopy();
 
   const inboxComments = await listComments(repo, config.inbox_issue, options);
 
@@ -350,7 +353,7 @@ export async function dispatchOnce(ctx: DispatchContext): Promise<PassResult> {
   let keyCheck: KeyCheck;
   try {
     keys = ctx.keysFor(config.factory_release);
-    keyCheck = checkSecondCopy(keys, ctx.secondCopy, ctx.previousNewest);
+    keyCheck = checkSecondCopy(keys, secondCopy, ctx.previousNewest);
   } catch (err) {
     return unverifiable(err);
   }
@@ -361,7 +364,7 @@ export async function dispatchOnce(ctx: DispatchContext): Promise<PassResult> {
   }
   const resumes = resumeEntries(inboxComments, {
     keys,
-    secondCopy: ctx.secondCopy,
+    secondCopy,
     ...(ctx.previousNewest === undefined ? {} : { previousNewest: ctx.previousNewest }),
     repo,
     inboxIssue: config.inbox_issue,
@@ -393,7 +396,7 @@ export async function dispatchOnce(ctx: DispatchContext): Promise<PassResult> {
       if (!labelAdds.some((a) => a.label === label))
         return { ok: false, kind: 'missing', reason: `no ${label} label` };
       const expected = { repo, issue: issue.number, gate, ...(specSha ? { specSha } : {}) };
-      const check = { keys, secondCopy: ctx.secondCopy, expected, comments, labelAdds };
+      const check = { keys, secondCopy, expected, comments, labelAdds };
       try {
         return verifyGate(
           ctx.previousNewest ? { ...check, previousNewest: ctx.previousNewest } : check,

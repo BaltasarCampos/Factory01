@@ -113,12 +113,21 @@ export interface SummaryFacts {
       }
     | undefined;
   pause?: PauseFacts | undefined;
-  /** Spec re-approval: the last approved blob and the diff from it (undefined: not available). */
-  previousSpec?: { blob: string; diff: string | undefined } | undefined;
+  /**
+   * Spec re-approval: the last approved blob and the diff from it (undefined: not available), or
+   * why the last approval cannot be relied on.
+   */
+  previousSpec?: { blob: string; diff: string | undefined } | { why: string } | undefined;
   /** A `test:` waiver: the weakened findings at `commit` it covers, from the laptop's own run. */
   covered?: readonly { target: string; what: string }[] | undefined;
-  /** Re-signing a head-bound waiver: the earlier waiver's head and what changed since (T151). */
-  resign?: { head: string; kind: 'diff' | 'interdiff'; text: string } | undefined;
+  /**
+   * Re-signing a head-bound waiver: the earlier waiver's head and what changed since (T151), or,
+   * when that waiver cannot be relied on, why, and the item's whole change.
+   */
+  resign?:
+    | { head: string; kind: 'diff' | 'interdiff'; text: string }
+    | { kind: 'whole'; why: string; text: string }
+    | undefined;
   /** `factory merge` of a work item: what its checks found at `commit` (T068). */
   merge?: MergeView | undefined;
   /** `factory merge` of a Define, log or factory-repository branch (T068, slice 22c). */
@@ -480,7 +489,7 @@ function changed(f: SummaryFacts, gate: SummaryGate): Part {
   if (gate === 'spec') {
     const prev = f.previousSpec;
     const spec = f.files?.spec;
-    if (prev?.diff !== undefined) {
+    if (prev !== undefined && 'diff' in prev && prev.diff !== undefined) {
       if (prev.diff.trim() === '')
         return [...lines, `spec.md is unchanged since the approved blob ${short(prev.blob)}`];
       const head = `spec.md changed since the approved blob ${short(prev.blob)} (diff to ${short(f.commit ?? '')}):`;
@@ -489,9 +498,13 @@ function changed(f: SummaryFacts, gate: SummaryGate): Part {
     if (spec === undefined) return noSpec(f);
     if (prev !== undefined) {
       // Showing more is safe; refusing would block re-approval for good if the blob were lost.
-      const which = prev.blob === '' ? '' : ` ${short(prev.blob)}`;
-      const why = `the previously approved spec.md${which} is not available: showing the full spec`;
-      return [...lines, why, ...quoted(source(f), spec.replace(/\n$/, '').split('\n'))];
+      const which = 'blob' in prev && prev.blob !== '' ? ` ${short(prev.blob)}` : '';
+      const why =
+        'why' in prev
+          ? visible(prev.why)
+          : `the previously approved spec.md${which} is not available`;
+      const all = quoted(source(f), spec.replace(/\n$/, '').split('\n'));
+      return [...lines, `${why}: showing the full spec`, ...all];
     }
     const sections = ['Problem', 'Affected areas'].map(
       (name) => `${name}: ${specSection(spec, name).join('; ') || 'none given'}`,
@@ -502,10 +515,10 @@ function changed(f: SummaryFacts, gate: SummaryGate): Part {
   if (f.head !== undefined) lines.push(`PR head ${f.head}`);
   const r = f.resign;
   if (r === undefined) return lines;
-  const label = {
-    diff: `diff since the waived head ${r.head}:`,
-    interdiff: `interdiff since the waived head ${r.head}:`,
-  }[r.kind];
+  const label =
+    r.kind === 'whole'
+      ? `${visible(r.why)}: showing the item's whole change from its merge base:`
+      : `${r.kind} since the waived head ${r.head}:`;
   const diff = r.text.replace(/\n$/, '').split('\n');
   return [...lines, label, ...diff.map((l) => `> ${visible(l)}`)];
 }
