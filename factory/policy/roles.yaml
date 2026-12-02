@@ -7,10 +7,11 @@
 #          `specs/<issue>-<slug>`; `{task}` is the files `.station.json` lists, and `{tests}` a
 #          new test file by the installed release's patterns, never one the clone had at launch
 #          (T070). `**` matches any depth.
-# shell:   command prefixes, as words, that the role's shell may run. No shell has git network or
-#          changes a pull request: the launcher fetches before the session and, once it has
-#          ended, pushes the head the Stop hook recorded and opens and readies pull requests
-#          (T183, T086).
+# shell:   command prefixes, as words, that the role's shell may run, inside the design's column:
+#          each gh entry names its subcommand, one the role file or prompt uses (T084). No shell
+#          has git network or changes a pull request: the launcher fetches before the session and,
+#          once it has ended, pushes the head the Stop hook recorded and opens and readies pull
+#          requests (T183, T086).
 # blocked: command prefixes always refused for the role, on top of deny_shell.
 # network: the hosts the role's sandboxed shell may reach (T183): the package registry for roles
 #          that install or audit, `api.github.com` for roles with `gh` in their shell; no other.
@@ -42,7 +43,10 @@ roles:
       - git mv
       - git ls-files
       - git grep
-      - gh issue
+      - gh issue create
+      - gh issue list
+      - gh issue view
+      - gh issue edit
     blocked: [git rebase, git reset, git commit --amend]
     network: [registry.npmjs.org, api.github.com]
     branch: claude/define
@@ -50,7 +54,7 @@ roles:
   intake:
     tools: [Read, Grep, Glob, Bash]
     write: []
-    shell: [gh issue]
+    shell: [gh issue view, gh issue list, gh issue comment, gh issue edit, gh issue create]
     blocked: []
     network: [api.github.com]
     branch: none
@@ -158,7 +162,7 @@ roles:
   ops:
     tools: [Read, Grep, Glob, Bash, Write]
     write: ['.factory/ops/**']
-    shell: [gh issue]
+    shell: [gh issue view, gh issue list, gh issue create, gh issue edit]
     blocked: []
     network: [api.github.com]
     branch: claude/factory-log
@@ -219,6 +223,19 @@ deny_shell:
   - gh pr create
   - gh pr ready
   - gh pr merge
+  # A locked inbox keeps outsiders out; only the factory and the Owner lock and unlock (T030).
+  - gh issue lock
+  - gh issue unlock
+  - gh pr lock
+  - gh pr unlock
+  # An alias reaches past a shell's list, a setting names a pager, editor or browser gh later runs
+  # for the Owner, and an extension is code (T084).
+  - gh alias set
+  - gh alias import
+  - gh config set
+  - gh extension
+  - gh extensions
+  - gh ext
   - factory approve
   - factory merge
   - factory deploy
