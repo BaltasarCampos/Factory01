@@ -268,6 +268,20 @@ export function wholeChange(repo: string, main: string, head: string, env = proc
   return git(repo, ['diff', ...READ_FLAGS, base, head], env).toString('utf8');
 }
 
+/**
+ * The diff between two blobs, read as `wholeChange` reads, or undefined when the clone lacks
+ * `from`: only `cat-file -e` exiting 1 means that, and any other git failure refuses.
+ */
+export function blobDiff(repo: string, from: string, to: string, env = process.env) {
+  const held = safeGit(repo, ['cat-file', '-e', from], env);
+  if (held.status === 1) return undefined;
+  if (held.status !== 0)
+    throw new RefusedError(
+      `cannot tell whether the clone has ${from.slice(0, 12)}: ${held.stderr || `git exited ${String(held.status)}`}`,
+    );
+  return git(repo, ['diff', ...READ_FLAGS, from, to], env).toString('utf8');
+}
+
 /** What changed since a waived head, as `approve` and `merge` show it before a re-sign. */
 export type ResignView = { kind: 'diff'; text: string } | { kind: 'interdiff'; text: string };
 

@@ -16,7 +16,7 @@ import {
   secondCopy,
   type ReleaseKeys,
 } from '../approvals/keys.js';
-import { newestRecord, type Newest } from '../approvals/newest-record.js';
+import { newestRecord, verifiedRecords } from '../approvals/newest-record.js';
 import { NonceLedger, nonceLedgerPath } from '../approvals/nonces.js';
 import {
   headBound,
@@ -31,7 +31,7 @@ import { ownerKeyPath, sign } from '../approvals/sign.js';
 import { specBlobSha, verifyGate } from '../approvals/verify.js';
 import type { CommandContext } from '../cli/commands.js';
 import { covers, weakened, type WeakFinding } from '../ci/weakened.js';
-import { inHistory, resignView, wholeChange } from '../git/diff.js';
+import { blobDiff, inHistory, resignView, wholeChange } from '../git/diff.js';
 import { ledgerPath } from '../git/history.js';
 import { briefMerged, verifiedMerges } from '../git/merges.js';
 import { ExitCode, RefusedError, UsageError } from '../cli/env.js';
@@ -191,24 +191,25 @@ export function viewAt(project: Project, branch: string, commit: string): Branch
 
 /**
  * The newest record `wanted` picks among those this laptop recorded for the item (see
- * `newestRecord`); a recorded comment that is gone or edited alerts once, never a revoked key's.
+ * `newestRecord`), with what it was read from; a recorded comment that is gone or edited alerts
+ * once, never a revoked key's.
  */
 async function lastSigned(
   project: Project,
   issue: number,
   keys: ReleaseKeys,
   wanted: (record: ApprovalRecord) => boolean,
-): Promise<Newest> {
+) {
   const lines = new NonceLedger(nonceLedgerPath(project.home)).on(project.repo, issue);
   const comments = await listComments(project.repo, issue, project);
   const at = { lines, comments, repo: project.repo, issue, keys, env: project.env };
   const { newest, unread } = newestRecord(at, wanted);
   for (const { comment, how } of unread) {
     if (how === 'signed with a revoked key') continue;
-    const text = `#${String(issue)}: the approval record this laptop recorded in comment ${visible(comment)} is ${how}: until a newer one is signed, factory approve and factory merge show the whole spec or change instead of a diff; if you did not do this, look into it before signing anything`;
+    const text = `#${String(issue)}: the approval record this laptop recorded in comment ${visible(comment)} is ${how}: a view of this item shows the whole spec or change, not a diff, while that record is the newest this laptop knows for it; if you did not do this, look into it before signing anything`;
     await alertOnce(project, { urgency: 'urgent', kind: 'tampering', text });
   }
-  return newest;
+  return { newest, at };
 }
 
 /**
@@ -221,13 +222,18 @@ async function previousSpec(
   blob: string,
   keys: ReleaseKeys,
 ): Promise<SummaryFacts['previousSpec']> {
-  const last = await lastSigned(project, issue, keys, (r) => r.gate === 'spec-approved');
+  const { newest: last } = await lastSigned(
+    project,
+    issue,
+    keys,
+    (r) => r.gate === 'spec-approved',
+  );
   if (last.status === 'none') return undefined;
   if (last.status === 'unreliable') return { why: last.why };
   const old = last.record.spec_sha ?? '';
   if (old === blob) return { blob: old, diff: '' };
-  const diff = git(project, ['diff', '--no-ext-diff', '--no-textconv', old, blob]);
-  return { blob: old, diff: diff.status === 0 ? diff.stdout.replace(/\n$/, '') : undefined };
+  const diff = blobDiff(project.cwd, old, blob, project.env ?? process.env);
+  return { blob: old, diff: diff?.replace(/\n$/, '') };
 }
 
 interface Gathered {
@@ -258,6 +264,21 @@ function weakenedAt(project: Project, main: string, head: string): WeakFinding[]
 export const coveredAt = (project: Project, waives: string, main: string, head: string) =>
   weakenedAt(project, main, head).filter((f) => covers(waives, f));
 
+/** Branches only gain commits: a waived head outside the head's history is a rewrite (T178). */
+async function refuseRewrite(
+  project: Project,
+  issue: number,
+  waives: string,
+  waived: string,
+  head: string,
+): Promise<void> {
+  // No fetch: the head's own history decides, and a fetch that fails must not read as a rewrite.
+  if (inHistory(project.cwd, waived, head, project.env ?? process.env)) return;
+  const text = `#${String(issue)}: the head ${waived.slice(0, 12)} that ${waives} was waived at is not in the history of the PR head ${head.slice(0, 12)}: the branch was rewritten`;
+  await alert(project, { urgency: 'urgent', kind: 'tampering', text });
+  throw new RefusedError(`${text}; nothing was signed, and the Owner inbox has an alert`);
+}
+
 /**
  * The view to re-sign from when the item's last signed waiver for `waives` covered another head:
  * the diff or interdiff since that head, or the full diff when it is gone (T151).
@@ -271,22 +292,19 @@ async function resignFrom(
   main: string,
 ): Promise<SummaryFacts['resign']> {
   const wanted = (r: ApprovalRecord) => r.gate === 'waiver' && r.waives === waives;
-  const last = await lastSigned(project, issue, keys, wanted);
+  const { newest: last, at } = await lastSigned(project, issue, keys, wanted);
   if (last.status === 'none') return undefined;
   const env = project.env ?? process.env;
   if (last.status === 'unreliable') {
+    // A whole view names no earlier head to diff from, so every record's head is checked.
+    for (const record of verifiedRecords(at, wanted))
+      await refuseRewrite(project, issue, waives, record.head ?? '', head);
     const text = wholeChange(project.cwd, main, head, env);
     return { kind: 'whole', why: last.why, text };
   }
   const waived = last.record.head ?? '';
   if (waived === head) return undefined;
-  // No fetch: the head's own history decides, and a fetch that fails must not read as a rewrite.
-  if (!inHistory(project.cwd, waived, head, env)) {
-    // Branches only gain commits: a waived head outside the head's history is a rewrite (T178).
-    const text = `#${String(issue)}: the head ${waived.slice(0, 12)} that ${waives} was waived at is not in the history of the PR head ${head.slice(0, 12)}: the branch was rewritten`;
-    await alert(project, { urgency: 'urgent', kind: 'tampering', text });
-    throw new RefusedError(`${text}; nothing was signed, and the Owner inbox has an alert`);
-  }
+  await refuseRewrite(project, issue, waives, waived, head);
   return { head: waived, ...resignView(project.cwd, main, waived, head, env) };
 }
 

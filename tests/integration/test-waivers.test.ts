@@ -110,17 +110,19 @@ const comment = (id: number, record: ApprovalRecord) => ({
  * A fresh GitHub: the approved item, its PR at `head`, and any earlier waiver records, an hour
  * apart, each in the nonce ledger of the laptop that signed it.
  */
-function seed(head: string, ...earlier: { waives: string; head: string }[]) {
+function seed(head: string, ...earlier: { waives: string; head: string; at?: string }[]) {
   const approved: ApprovalRecord = {
     ...{ repo: REPO, issue: ITEM, gate: 'approved', tier: 2, branch: BRANCH },
     ...{ timestamp: AT, nonce: newNonce() },
   };
   const comments = [comment(900, approved)];
-  // This GitHub's own ledger: an earlier row's lines would name comments that are not on it.
+  // This GitHub's own ledger and alert record: an earlier row's lines would name comments that are
+  // not on it, and its alerts would keep this row's quiet.
   rmSync(nonceLedgerPath(home), { force: true });
-  earlier.forEach((waiver, i) => {
+  rmSync(join(home, '.factory', 'alerts'), { recursive: true, force: true });
+  earlier.forEach(({ at, ...waiver }, i) => {
     const nonce = newNonce();
-    const timestamp = `2026-10-01T1${String(i)}:00:00Z`;
+    const timestamp = at ?? `2026-10-01T1${String(i)}:00:00Z`;
     const item = { repo: REPO, issue: ITEM, tier: 2, branch: BRANCH } as const;
     comments.push(comment(901 + i, { ...item, gate: 'waiver', ...waiver, timestamp, nonce }));
     new NonceLedger(nonceLedgerPath(home)).claim(
@@ -372,6 +374,52 @@ describe('test: waivers (T151, AC-061)', () => {
     expect(r.code).toBe(0);
     expect(inbox()).toEqual([]);
     expect(posted().head).toBe(head);
+  });
+
+  it.each<[string, 'unledgered' | 'tied' | 'gone', number]>([
+    ['an empty ledger', 'unledgered', 1],
+    ['two records signed at one time', 'tied', 1],
+    ['the newest record gone, an older one left', 'gone', 2],
+  ])('T178: a whole view on a rewritten branch, %s, refuses and alerts', async (_, how, alerts) => {
+    const head = project.revParse(`origin/${BRANCH}`);
+    const waives = 'test:tests/calc.test.ts#adds';
+    const at = how === 'tied' ? { at: '2026-10-01T10:00:00Z' } : {};
+    const rewritten = { waives, head: 'e'.repeat(40), ...at };
+    const kept = { waives, head: project.revParse(`${head}~1`), ...at };
+    // The rewritten record comes second in the tie, so one record in the history proves nothing.
+    const earlier = { unledgered: [rewritten], tied: [kept, rewritten], gone: [rewritten, kept] };
+    seed(head, ...earlier[how]);
+    const state = readState();
+    if (how === 'gone') state.repos[REPO]?.issues.find((i) => i.number === ITEM)?.comments.pop();
+    if (how === 'unledgered') rmSync(nonceLedgerPath(home));
+    seedState(state, process.env.FAKE_GH_STATE);
+    const before = item()?.comments.length;
+
+    const r = await approve(waives);
+
+    expect(r.code).toBe(1);
+    expect(r.stdout).not.toContain('whole change');
+    expect(r.stderr).toContain(
+      `the head eeeeeeeeeeee that ${waives} was waived at is not in the history of the PR head ${head.slice(0, 12)}: the branch was rewritten; nothing was signed`,
+    );
+    expect(item()?.comments).toHaveLength(before ?? 0);
+    expect(inbox()).toHaveLength(alerts);
+    expect(inbox().at(-1)).toContain('urgency=urgent kind=tampering');
+    expect(inbox().at(-1)).toContain('the branch was rewritten');
+  });
+
+  it("a whole view checks no other target's record", async () => {
+    const head = project.revParse(`origin/${BRANCH}`);
+    const waives = 'test:tests/calc.test.ts#adds';
+    const other = { waives: 'test:tests/calc.test.ts', head: 'e'.repeat(40) };
+    seed(head, other, { waives, head: project.revParse(`${head}~1`) });
+    rmSync(nonceLedgerPath(home));
+
+    const r = await approve(waives);
+
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("showing the item's whole change from its merge base:");
+    expect(inbox()).toEqual([]);
   });
 
   it.each([

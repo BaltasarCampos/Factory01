@@ -589,6 +589,15 @@ describe('the view rests on the ledger, never on comment order (T030)', { timeou
     expect(t.issue(INBOX).comments).toEqual([]);
   });
 
+  it('a spec.md with a NUL byte still shows the line it adds (AC-092)', async () => {
+    const t = await approvedTwice();
+
+    const r = await t.approve(`${DOOR}\u0000\n`);
+
+    expect(r.stdout).toContain('> +- A back door.');
+    expect(r.stdout).not.toContain('Binary files');
+  });
+
   type Approved = Awaited<ReturnType<typeof approvedTwice>>;
   const body = (t: Approved, text: string) => {
     comments((all) => {
@@ -636,7 +645,9 @@ describe('the view rests on the ledger, never on comment order (T030)', { timeou
       expect((await t.approve(SPEC)).stdout).toContain('> -- A back door.');
       expect(t.issue(INBOX).comments.map((c) => c.body)).toEqual([
         expect.stringMatching(
-          new RegExp(`urgency=urgent kind=tampering -->\n\n#7: .*comment ${id} is ${how}:`),
+          new RegExp(
+            `urgency=urgent kind=tampering -->\n\n#7: .*comment ${id} is ${how}: .*while that record is the newest this laptop knows for it;`,
+          ),
         ),
       ]);
     },

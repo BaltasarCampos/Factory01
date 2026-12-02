@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   appendOnly,
+  blobDiff,
   inHistory,
   resignView,
   safeDiff,
@@ -346,5 +347,16 @@ describe('resignView: what changed since a waived head (T151)', () => {
     );
     expect(() => inHistory(repo.path, 'HEAD~1', head)).toThrow(/is not a commit name/);
     expect(inHistory(repo.path, waivedHead, head)).toBe(true);
+  });
+});
+
+describe('blobDiff: the diff from the last approved spec (T030)', () => {
+  it('reads a missing blob as no diff, and refuses when git cannot say', () => {
+    const { repo } = repoWith({ 'spec.md': SOURCE });
+    const held = repo.revParse('HEAD:spec.md');
+
+    expect(blobDiff(repo.path, 'f'.repeat(40), held)).toBeUndefined();
+    expect(() => blobDiff(repo.path, held, 'f'.repeat(40))).toThrow(/git diff failed/);
+    expect(() => blobDiff(tempDir(), held, held)).toThrow(/cannot tell whether the clone has/);
   });
 });
