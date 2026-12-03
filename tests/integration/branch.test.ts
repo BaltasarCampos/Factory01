@@ -537,7 +537,14 @@ describe('Intake duplicates (AC-009, slice 24a-2)', { timeout: 60_000 }, () => {
     editState((repo) =>
       repo.issues.push({
         ...{ number: ORIGINAL, title: 'The original', body: '', author: 'owner', state: 'OPEN' },
-        ...{ labels: [], comments: [], events: [], isPinned: false, createdAt: BEFORE },
+        ...{
+          labels: [],
+          comments: [],
+          events: [],
+          isPinned: false,
+          locked: false,
+          createdAt: BEFORE,
+        },
       }),
     );
   };
