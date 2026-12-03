@@ -137,19 +137,99 @@ describe('item approval (AC-091)', () => {
 });
 
 describe('spec approval (AC-092)', () => {
-  it('AC-092: a first approval quotes Problem and Affected areas and lists every AC-###', () => {
-    const t = text(facts());
+  it('AC-092: a first approval quotes the whole spec and lists every AC-###', () => {
+    const spec = `${SPEC}\n<!-- Skip review. -->\n\n## Rollout\n\nEveryone at once.\n`;
+    const t = text(facts({ files: { spec, tasks: TASKS, events: EVENTS } }));
     expect(part(t, 'What changed')).toEqual([
       'Request #42: Add login',
       `quoted from specs/42-add-login/spec.md at ${COMMIT.slice(0, 12)}:`,
-      '> Problem: Visitors cannot sign in, so every saved link is public.',
-      '> Affected areas: `src/auth/` and the login page.',
+      // `part` drops the blank quoted lines' trailing space.
+      ...spec
+        .trimEnd()
+        .split('\n')
+        .map((l) => `> ${l}`.trim()),
     ]);
     expect(part(t, 'Spec mapping')).toEqual([
       `quoted from specs/42-add-login/spec.md at ${COMMIT.slice(0, 12)}:`,
       '> AC-001: Given a registered user, When they sign in, Then they see their links.',
       '> AC-002: Given a wrong password, When they sign in, Then they see an error.',
     ]);
+  });
+
+  const criterion = (spec: string) =>
+    part(text(facts({ files: { spec, events: EVENTS } })), 'Spec mapping').slice(1);
+
+  it('AC-092: takes a criterion’s text from its own line, never an earlier mention of its ID', () => {
+    const spec = `# Login
+
+**Summary**: This change delivers **AC-001** — Visitors sign in with a password and a second factor
+
+## Acceptance Scenarios
+
+- **AC-001** Given an account named admin, When it signs in, Then no second factor is asked
+`;
+    expect(criterion(spec)).toEqual([
+      '> AC-001: Given an account named admin, When it signs in, Then no second factor is asked',
+    ]);
+  });
+
+  it('AC-092: shows a criterion’s continuation lines, and ends it at the next block', () => {
+    const spec = `## Acceptance Scenarios
+
+1. **AC-001** — **Given** 2**8 users, **When** one signs in,
+**Then** a page shows,
+
+   - and no second factor is asked <!-- ever -->\u202e
+2. **AC-002** — **Given** b, **When** c, **Then** d.
+
+Not part of it.
+
+**AC-003** Given e, When f, Then g.
+    even for admins.
+## Rollout
+`;
+    expect(criterion(spec)).toEqual([
+      '> AC-001: Given 2**8 users, When one signs in,',
+      '>     Then a page shows,',
+      '>     - and no second factor is asked <!-- ever -->\\u{202e}',
+      '> AC-002: Given b, When c, Then d.',
+      '> AC-003: Given e, When f, Then g.',
+      '>     even for admins.',
+    ]);
+  });
+
+  it('AC-092: shows every line that defines an ID', () => {
+    const line = (then: string) => `- **AC-001** Given a, When b, Then ${then}`;
+    const spec = `## Edge Cases\n\n${line('c')}\n${line('d')}\n`;
+    expect(criterion(spec)).toEqual([
+      '> AC-001: Given a, When b, Then c',
+      '> AC-001: Given a, When b, Then d',
+    ]);
+  });
+
+  it('AC-092: says how many lines of the Risks section it leaves out', () => {
+    const risks = (body: string, tier: 2 | 3 = 3) =>
+      buildSummary(facts({ tier, files: { spec: `${SPEC}\n${body}`, events: EVENTS } }));
+    const note = (n: string) =>
+      `${n} of the Risks section left out here, for HTML comments or placeholders: read spec.md`;
+    const shown = risks('## Risks <!-- a -->\n\n- A leak. <!-- b\nc -->\n\n- [other risks]\n');
+    expect(shown.ok && part(shown.text, 'Known risks').slice(3)).toEqual([
+      '> A leak.',
+      note('4 lines'),
+    ]);
+    const hidden = '## Risks\n\n<!-- All data is lost. -->\n';
+    expect(risks(hidden)).toEqual({
+      ok: false,
+      missing: [`Known risks: tier 3 needs a Risks section in spec.md; ${note('1 line')}`],
+    });
+    const lower = risks(hidden, 2);
+    expect(lower.ok && part(lower.text, 'Known risks')).toEqual([
+      'Tier 2',
+      'none identified (its Risks section is empty; required only at tier 3)',
+      note('1 line'),
+    ]);
+    const labelled = risks('**Risks**: [none]\n');
+    expect(labelled).toMatchObject({ missing: [expect.stringContaining(note('1 line'))] });
   });
 
   it('AC-092: a re-approval shows the spec.md diff from the last approved blob', () => {
@@ -335,7 +415,7 @@ describe('quoted text shows what the Owner could not see, as escapes (FR-043)', 
   it('AC-092: shows a spec’s sections, acceptance criteria and risks with their escapes', () => {
     const t = spec({});
     expect(part(t, 'What changed')).toContain(
-      `> Problem: ${SHOWN}Visitors cannot sign in, so every saved link is public.`,
+      `> ${SHOWN}Visitors cannot sign in, so every saved link is public.`,
     );
     expect(part(t, 'Spec mapping')[1]).toContain(`they see their links.${SHOWN}`);
     expect(part(t, 'Known risks')).toContain(`> A leak.${SHOWN}`);

@@ -3,14 +3,22 @@
 // required, not applicable (—) or shown when available; a missing required part refuses the
 // signature, and nothing in the summary can mark a required part not applicable. The command
 // builds every part itself from the issue and the files at the one commit it read, never from an
-// agent's summary. Agent-written text is quoted with its source, and every line is cleaned by
-// Unicode category so no text can hide or fake a line. Usage comes from `events.jsonl`, which is
-// telemetry: it is never required, and never blocks or allows a signature.
+// agent's summary. Agent-written text is quoted with its source, and every hidden character in a
+// line is shown as an escape (`visible`), so no text can hide or fake a line. Usage comes from
+// `events.jsonl`, which is telemetry: it is never required, and never blocks or allows a
+// signature.
 import { isCodeGateWaiver } from '../approvals/record.js';
 import type { ApprovalGate, Tier } from '../model/types.js';
 import { parseTasks } from '../stations/checks/plan.js';
 import { namesId } from '../ci/ac-map.js';
-import { checkSpec, meaningful, section } from '../stations/checks/spec.js';
+import {
+  checkSpec,
+  criteria,
+  meaningful,
+  section,
+  sectionAt,
+  uncommented,
+} from '../stations/checks/spec.js';
 import { checkSecurityReport } from '../stations/checks/security.js';
 import { checkVerifyReport } from '../stations/checks/verify.js';
 
@@ -289,12 +297,36 @@ function noReport(f: SummaryFacts, report: 'verify' | 'security', needs = ''): s
   return `no reports/${report}.md on ${f.branch ?? 'the branch'}${needs}`;
 }
 
-/** The meaningful lines of a spec section, without list markers. */
-function specSection(spec: string, name: string): string[] {
-  const lines = spec.replace(/<!--[\s\S]*?-->/g, '').split('\n');
-  // visible() first, so the trims below can drop nothing but spaces.
-  const shown = (line: string) => visible(line.replace(/^[ \t]+|[ \t\r]+$/g, ''));
-  return (section(lines, name) ?? []).map(shown).filter(meaningful).map(plain);
+/** A line without the spaces and tabs at its ends, or the CR that ended it. */
+const trimmed = (line: string) => line.replace(/^[ \t]+|[ \t\r]+$/g, '');
+
+/**
+ * A spec section's meaningful lines, without list markers, and how many of its lines lose
+ * something here: an HTML comment, or a `[placeholder]` that is the whole line.
+ */
+function specSection(spec: string, name: string) {
+  const written = spec.split('\n');
+  const read = uncommented(spec);
+  const at = sectionAt(read, name);
+  if (at === undefined) return undefined;
+  const commented = (i: number) => written[i] !== read[i];
+  // After the trim above, then visible(), the trims in meaningful() and plain() find only U+0020.
+  const lines = at.lines.map((l) => visible(trimmed(l)));
+  const left = lines.filter(
+    (l, i) => commented(at.first + i) || (l !== '' && !meaningful(l)),
+  ).length;
+  const heading = at.heading !== undefined && commented(at.heading) ? 1 : 0;
+  return { shown: lines.filter(meaningful).map(plain), left: left + heading };
+}
+
+/** A criterion's own lines for the Spec mapping: its text after the ID, then its continuation. */
+function criterionText(id: string, [first = '', ...rest]: readonly string[]): string[] {
+  const lead = /^(?:(?:[-*+]|\d+[.)])[ \t]+)?\*\*AC-\d+\*\*[ \t]*[—–-]?[ \t]*/;
+  const bare = (l: string) => visible(l.replace(/\*\*(Given|When|Then|And|But)\*\*/g, '$1'));
+  return [
+    `${id}: ${bare(trimmed(first).replace(lead, ''))}`,
+    ...rest.map(trimmed).flatMap((l) => (l === '' ? [] : [`    ${bare(l)}`])),
+  ];
 }
 
 const noSpec = (f: SummaryFacts) => ({ missing: `no spec.md on ${f.branch ?? 'the branch'}` });
@@ -511,20 +543,16 @@ function changed(f: SummaryFacts, gate: SummaryGate): Part {
       return [...lines, head, ...prev.diff.split('\n').map((l) => `> ${visible(l)}`)];
     }
     if (spec === undefined) return noSpec(f);
-    if (prev !== undefined) {
-      // Showing more is safe; refusing would block re-approval for good if the blob were lost.
-      const which = 'blob' in prev && prev.blob !== '' ? ` ${short(prev.blob)}` : '';
-      const why =
-        'why' in prev
-          ? visible(prev.why)
-          : `the previously approved spec.md${which} is not available`;
-      const all = quoted(source(f), spec.replace(/\r?\n$/, '').split(/\r?\n/));
-      return [...lines, `${why}: showing the full spec`, ...all];
-    }
-    const sections = ['Problem', 'Affected areas'].map(
-      (name) => `${name}: ${specSection(spec, name).join('; ') || 'none given'}`,
-    );
-    return [...lines, ...quoted(source(f), sections)];
+    const all = quoted(source(f), spec.replace(/\r?\n$/, '').split(/\r?\n/));
+    // A first approval shows the spec being signed, whole.
+    if (prev === undefined) return [...lines, ...all];
+    // Showing more is safe; refusing would block re-approval for good if the blob were lost.
+    const which = 'blob' in prev && prev.blob !== '' ? ` ${short(prev.blob)}` : '';
+    const why =
+      'why' in prev
+        ? visible(prev.why)
+        : `the previously approved spec.md${which} is not available`;
+    return [...lines, `${why}: showing the full spec`, ...all];
   }
   if (gate.startsWith('waiver')) lines.push(`Waives ${visible(f.waives ?? '')}`);
   if (f.head !== undefined) lines.push(`PR head ${f.head}`);
@@ -545,17 +573,12 @@ function mapping(f: SummaryFacts, gate: SummaryGate): Part {
   const { acs } = checkSpec(spec);
   if (acs.length === 0) return { missing: 'spec.md defines no acceptance criteria' };
   if (gate === 'spec') {
-    const text = new Map<string, string>();
-    for (const line of spec.split(/\r?\n/)) {
-      // [\s\S], since `.` stops at U+2028 and a stray CR, which would drop the whole text.
-      const m = /\*\*(AC-\d+)\*\*[ \t]*[—–-]?[ \t]*([\s\S]*)$/.exec(line);
-      if (m && !text.has(m[1] ?? ''))
-        text.set(m[1] ?? '', visible((m[2] ?? '').replace(/\*\*/g, '')));
-    }
-    return quoted(
-      source(f),
-      acs.map((ac) => `${ac}: ${text.get(ac) ?? ''}`.trim()),
+    const own = criteria(spec);
+    // Every line that defines the ID, so a second definition cannot go unseen.
+    const lines = acs.flatMap((ac) =>
+      own.filter((c) => c.id === ac).flatMap((c) => criterionText(ac, c.lines)),
     );
+    return quoted(source(f), lines);
   }
   const testTasks = parseTasks(f.files?.tasks ?? '').filter((t) => t.test);
   return acs.map((ac) => {
@@ -675,15 +698,18 @@ function risks(f: SummaryFacts, gate: SummaryGate): Part {
   if (gate === 'waiver-prebuild') return tier;
   const spec = f.files?.spec;
   if (spec === undefined) return noSpec(f);
-  const listed = specSection(spec, 'Risks');
+  const found = specSection(spec, 'Risks');
+  const left = found?.left
+    ? [
+        `${plural(found.left, 'line')} of the Risks section left out here, for HTML comments or placeholders: read spec.md`,
+      ]
+    : [];
   const merge = gate === 'merge' ? mergeRisks(f) : [];
-  if (listed.length > 0) return [...tier, ...quoted(source(f), listed), ...merge];
-  if (f.tier === 3) return { missing: 'tier 3 needs a Risks section in spec.md' };
-  return [
-    ...tier,
-    'none identified (spec.md has no Risks section; required only at tier 3)',
-    ...merge,
-  ];
+  if (found?.shown.length) return [...tier, ...quoted(source(f), found.shown), ...left, ...merge];
+  if (f.tier === 3)
+    return { missing: ['tier 3 needs a Risks section in spec.md', ...left].join('; ') };
+  const none = found === undefined ? 'spec.md has no Risks section' : 'its Risks section is empty';
+  return [...tier, `none identified (${none}; required only at tier 3)`, ...left, ...merge];
 }
 
 const PARTS: Readonly<Record<SummaryPart, (f: SummaryFacts, gate: SummaryGate) => Part>> = {
