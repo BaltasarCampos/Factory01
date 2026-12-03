@@ -83,7 +83,7 @@
       "workflow": "self/ci.yml",
       "installed": ".github/workflows/factory-self.yml",
       "job": "build-test",
-      "if": null,
+      "if": "always()",
       "kinds": ["factory-repository"]
     },
     {
@@ -95,6 +95,12 @@
     }
   ],
   "exempt": [
+    {
+      "workflow": "self/ci.yml",
+      "installed": ".github/workflows/factory-self.yml",
+      "job": "test",
+      "why": "the factory repository's test shards; its build-test passes only when every shard passed"
+    },
     {
       "workflow": "workflows/ci.yml",
       "installed": ".github/workflows/ci.yml",

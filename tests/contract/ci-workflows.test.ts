@@ -27,6 +27,8 @@ interface Job {
   'runs-on'?: string;
   if?: string;
   needs?: string;
+  strategy?: { 'fail-fast'?: boolean; matrix: Record<string, number[]> };
+  'timeout-minutes'?: number;
   permissions?: Record<string, string>;
   env?: Record<string, string>;
   steps: Step[];
@@ -40,6 +42,8 @@ interface Workflow {
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const NAMES = ['ci', 'append-only', 'security'] as const;
+/** The factory repository's own CI, which the Owner copies into place. */
+const SELF = parse(readFileSync(join(ROOT, 'factory', 'self', 'ci.yml'), 'utf8')) as Workflow;
 
 /** The workflows as `factory new` installs them under `.github/workflows/`. */
 function rendered() {
@@ -305,7 +309,8 @@ describe('project CI workflow templates (T066)', () => {
         .join('')
         .match(/github\.token/g),
     ).toHaveLength(1);
-    for (const { s } of allSteps) expect(s.run ?? '').not.toContain('${{');
+    const own = Object.values(SELF.jobs).flatMap((j) => j.steps);
+    for (const s of [...allSteps.map((a) => a.s), ...own]) expect(s.run ?? '').not.toContain('${{');
   });
 
   it('(10) the factory’s own CI installs the pinned semgrep and gitleaks before its tests, which then require them; security.yml installs the same, without bubblewrap', () => {
@@ -320,9 +325,9 @@ describe('project CI workflow templates (T066)', () => {
         GITLEAKS_SHA256: self.env.GITLEAKS_SHA256,
       });
     expect(self.env.GITLEAKS_SHA256).toMatch(/^[0-9a-f]{64}$/);
-    const steps = (self.jobs['build-test'] as Job).steps;
+    const steps = (self.jobs.test as Job).steps;
     const install = stepNamed({ steps }, /^Install semgrep and gitleaks/);
-    const test = steps.findIndex((s) => s.run === 'npm test');
+    const test = stepNamed({ steps }, /^Test$/);
     expect([install >= 0, install < test]).toEqual([true, true]);
     expect(JSON.stringify(steps.slice(install))).not.toMatch(/"CI"/);
     const runs = [self, flow('security')].flatMap((w) =>
@@ -426,5 +431,55 @@ describe('project CI workflow templates (T066)', () => {
     expect(await run(expand(lines[0]?.replace('--install', '--installs') ?? ''))).toMatchObject({
       code: 2,
     });
+  });
+});
+
+describe('the factory’s own CI shards its tests (T174)', () => {
+  const shards = SELF.jobs.test as Job;
+  const gate = SELF.jobs['build-test'] as Job;
+  const test = shards.steps[stepNamed(shards, /^Test$/)] as Step;
+
+  it.each([
+    ['success', 0],
+    ['failure', 1],
+    ['cancelled', 1],
+    ['skipped', 1],
+  ])('T174: build-test, on shards that ended in %s, exits %i', (result, status) => {
+    expect(gate).toMatchObject({ needs: 'test', if: 'always()', 'timeout-minutes': 5 });
+    expect(gate.steps).toHaveLength(1);
+    const [step] = gate.steps as [Step];
+    expect(step.env).toEqual({ RESULT: '${{ needs.test.result }}' });
+    expect(script(step.run ?? '', tempDir(), { RESULT: result }).status).toBe(status);
+  });
+
+  it('T174: each shard runs the tests of its own number, from env', () => {
+    expect(test.env).toEqual({ SHARD: '${{ matrix.shard }}' });
+    const r = spawnSync('bash', ['-c', `npm() { printf '%s\\0' "$@"; }\n${test.run ?? ''}`], {
+      env: { PATH: process.env.PATH, SHARD: '2' },
+      encoding: 'utf8',
+    });
+    expect(r.stdout.split('\0').slice(0, -1)).toEqual(['test', '--', '--shard=2/2']);
+  });
+
+  it('T174: the matrix lists every shard the test command counts, each once, so no file goes unrun', () => {
+    const count = Number(/--shard="\$SHARD\/(\d+)"$/.exec(test.run ?? '')?.[1]);
+    expect(count).toBeGreaterThan(1);
+    const every = Array.from({ length: count }, (_, i) => i + 1);
+    // No include or exclude, which would add or drop a shard.
+    expect(Object.keys(shards.strategy?.matrix ?? {})).toEqual(['shard']);
+    expect([...(shards.strategy?.matrix.shard ?? [])].sort((a, b) => a - b)).toEqual(every);
+  });
+
+  it('T174: each shard keeps its 15 minutes and runs on when the other fails', () => {
+    expect(shards['timeout-minutes']).toBe(15);
+    expect(shards.strategy?.['fail-fast']).toBe(false);
+  });
+
+  it('T174: only lint, typecheck and the format check are kept to one shard, and no failure is passed over', () => {
+    expect(shards.if).toBeUndefined();
+    expect(shards.steps.filter((s) => s.if !== undefined).map((s) => [s.name, s.if])).toEqual(
+      ['Lint', 'Typecheck', 'Format check'].map((name) => [name, 'matrix.shard == 1']),
+    );
+    expect(JSON.stringify(SELF)).not.toContain('continue-on-error');
   });
 });
