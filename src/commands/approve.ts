@@ -43,7 +43,7 @@ import { timeline } from '../github/timeline.js';
 import { itemBranch, slugify } from '../model/naming.js';
 import type { ApprovalGate, ApprovalRecord, Tier } from '../model/types.js';
 import { configOnMain } from '../model/config.js';
-import { alert, alertOnce } from '../notify/inbox.js';
+import { alertOnce } from '../notify/inbox.js';
 import { buildSummary, visible, type SummaryFacts } from '../notify/summary.js';
 import { projectHere } from './pause.js';
 
@@ -274,9 +274,15 @@ async function refuseRewrite(
 ): Promise<void> {
   // No fetch: the head's own history decides, and a fetch that fails must not read as a rewrite.
   if (inHistory(project.cwd, waived, head, project.env ?? process.env)) return;
-  const text = `#${String(issue)}: the head ${waived.slice(0, 12)} that ${waives} was waived at is not in the history of the PR head ${head.slice(0, 12)}: the branch was rewritten`;
-  await alert(project, { urgency: 'urgent', kind: 'tampering', text });
-  throw new RefusedError(`${text}; nothing was signed, and the Owner inbox has an alert`);
+  const [item, from, to] = [`#${String(issue)}`, waived.slice(0, 12), head.slice(0, 12)];
+  const rewritten = `is not in the history of the PR head ${to}: the branch was rewritten`;
+  const out = 'close the item and file it again';
+  // No target in the alert's text, so one alert stands for each pair of heads.
+  const text = `${item}: the waived head ${from} ${rewritten}; ${out}`;
+  await alertOnce(project, { urgency: 'urgent', kind: 'tampering', text });
+  throw new RefusedError(
+    `${item}: the head ${from} that ${waives} was waived at ${rewritten}; nothing was signed, and the Owner inbox has an alert; ${out}`,
+  );
 }
 
 /**

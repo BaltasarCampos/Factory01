@@ -10,7 +10,8 @@
 // `git -C`, `-c` or `--git-dir` cannot hide a subcommand. Then the deny rules: the Owner's commands
 // in any form, `deny_shell`, a rewrite in any form, the role's `blocked` prefixes, `xargs` into git
 // or gh, an `owner:` or `state:` label added or removed or a `pause:` label removed, any `gh label`
-// but `list`, a label value with a double quote, `--edit-last` and `--delete-last`, an option
+// but `list`, a label value with a double quote or a non-ASCII character, `--edit-last` and
+// `--delete-last`, gh's `--jq` and `-q`, an option
 // that writes a file or runs a program, any program's, and a path no session may read, `~` after
 // `=` or `:` as home, `/proc`, `/sys` and `/dev` among them, since they show the session's
 // environment and its gh token; gh's options that read a file only for one in the clone; `npm
@@ -245,6 +246,20 @@ function checkLastComment(words: string[]) {
 }
 
 /**
+ * gh's `--jq`, `-q` and a `q` in any cluster of short options: its jq reads the process's
+ * environment, the session's token included, which a comment could then post.
+ */
+function checkJq(words: string[]) {
+  if (words[0] !== 'gh') return;
+  const word = words.find((w) => /^--jq(=|$)/.test(w) || cluster(w).includes('q'));
+  if (word !== undefined)
+    refuse(
+      'option',
+      `the option ${word}, which gh reads as --jq, whose filter can print the token in the environment; read the JSON output as it is, and if the q belongs to a short option's value, give the value as a word of its own`,
+    );
+}
+
+/**
  * A label change the factory and the Owner make: `owner:` and `state:`, or removing `pause:`.
  * Of `gh label` only `list` runs: renaming or deleting a label changes every item that has it.
  */
@@ -271,6 +286,9 @@ function checkLabels(words: string[]) {
     // gh reads a list flag's value as CSV, so a quoted field would name a label unseen here.
     if (value.includes('"'))
       refuse('label', `${word}: a double quote in a label value; write the labels without quotes`);
+    // gh matches label names with Unicode case folding: `\u017ftate:` is `state:` to it.
+    if (/\P{ASCII}/u.test(value))
+      refuse('label', `${word}: a label value that is not ASCII; write the labels in ASCII`);
     for (const label of value.split(',').map((l) => l.trim()))
       if (/^(owner|state):/i.test(label) || (removing && /^pause:/i.test(label)))
         refuse('label', `${removing ? 'removing' : 'adding'} the label ${label}; ${why}`);
@@ -435,6 +453,7 @@ function checkCommand(policy: Policy, role: RoleName, places: Places, command: S
     refuse('xargs', `${shown}: xargs into git or gh; run the git or gh command itself`);
   checkLabels(words);
   checkLastComment(words);
+  checkJq(words);
   if ((program === 'npm' || program === 'npx') && words.some(scriptsOption))
     refuse(
       'option',

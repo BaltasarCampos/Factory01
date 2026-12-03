@@ -577,6 +577,48 @@ describe('the command guard: the deny rules, and what to use instead (T084, T075
       });
   });
 
+  it.each([
+    ['intake', 'gh issue view 1 --json title --jq .title'],
+    ['intake', 'gh issue view 1 --json title --jq=env.GH_TOKEN'],
+    ['intake', 'gh issue list --json title -q env'],
+    ['intake', 'gh issue list --json title -q.title'],
+    ['intake', 'gh issue list --json title -q=env'],
+    ['intake', 'gh issue view 1 --json title -wq env'],
+    ['intake', 'gh issue comment 1 -bquestion'],
+    ['integrator', 'gh pr view 7 --json title --jq env.GH_TOKEN'],
+    ['coach', 'gh pr list --json title -q env'],
+    ['reviewer', 'gh pr comment 7 -q'],
+    ['intake', 'gh issue view 1 --json title --jq env.GH_TOKEN | gh issue comment 2 --body-file -'],
+  ])('refuses gh’s jq filter, which reads the token, to the %s: %j', (role, command) => {
+    expect(refusal(role, command)).toMatch(
+      /^option: .*gh reads as --jq.*give the value as a word of its own/,
+    );
+  });
+
+  it.each([
+    ['intake', 'gh issue comment 1 -b question'],
+    ['intake', 'gh issue list --search "is:open -label:question"'],
+  ])('allows %s: %j', (role, command) => {
+    expect(refusal(role, command)).toBe('allowed');
+  });
+
+  it.each(['gh auth token', 'gh auth status --show-token'])(
+    'refuses %j, which prints the token, to every role with a shell',
+    (command) => {
+      for (const role of ROLES.filter((r) => policy.roles[r].shell.length > 0))
+        expect(refusal(role, command), role).toMatch(/^deny-shell: /);
+    },
+  );
+
+  it.each([
+    ['intake', "gh issue edit 1 --add-label '\u017ftate:approved'"],
+    ['ops', "gh issue edit 1 --remove-label 'pau\u017fe:line'"],
+    ['intake', "gh issue edit 1 --add-label='bug,\u017ftate:approved'"],
+    ['define', "gh issue create -t x -b y -l 'caf\u00e9'"],
+  ])('refuses a label value that is not ASCII, as the %s: %j', (role, command) => {
+    expect(refusal(role, command)).toMatch(/^label: .*a label value that is not ASCII/);
+  });
+
   it('refuses each program that runs a string of its own, for the Builder and Define', () => {
     for (const role of ['builder', 'define'])
       for (const command of [

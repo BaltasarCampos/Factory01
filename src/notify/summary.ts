@@ -224,17 +224,26 @@ export type Summary = { ok: true; text: string } | { ok: false; missing: string[
 /** A part's lines, or the reason it cannot be given. */
 type Part = string[] | { missing: string };
 
-/** Removes control (Cc), format (Cf), line (Zl) and paragraph (Zp) characters, except newline. */
-export const clean = (text: string) => text.replace(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '');
 /**
- * Untrusted text (test titles, diff lines) with every control, format, line and paragraph
- * character, and every space but U+0020, shown as an escape, a newline as `\n`, so no text can
- * hide or fake a line or pass for other text.
+ * Removes control (Cc), format (Cf), line (Zl), paragraph (Zp) and default-ignorable characters,
+ * except newline: for text a session reads, which could read an escape back into what it hides.
+ */
+export const clean = (text: string) =>
+  text.replace(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu, '');
+/**
+ * What the Owner could not see or would take for other text: control, format, line, paragraph and
+ * default-ignorable characters, every space but U+0020, and U+2800, the braille blank.
+ */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/gu;
+const escaped = (c: string) => `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`;
+/**
+ * Untrusted text (test titles, diff lines) with every hidden character shown as an escape, a
+ * newline as `\n`, so no text can hide or fake a line or pass for other text.
  */
 export const visible = (text: string) =>
-  text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|(?! )\p{Zs}/gu, (c) =>
-    c === '\n' ? '\\n' : `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`,
-  );
+  text.replace(HIDDEN, (c) => (c === '\n' ? '\\n' : escaped(c)));
+/** As `visible`, newline kept: the summary's last pass, over lines that missed `visible`. */
+const lastPass = (text: string) => text.replace(HIDDEN, (c) => (c === '\n' ? c : escaped(c)));
 const plain = (line: string) => line.replace(/^\s*(?:[-*]|\d+\.)\s+/, '').trim();
 const short = (sha: string) => sha.slice(0, 12);
 const plural = (n: number, word: string) => `${String(n)} ${word}${n === 1 ? '' : 's'}`;
@@ -252,7 +261,10 @@ export function summaryGate(f: SummaryFacts): SummaryGate {
 
 /** Agent-written lines with their source, or nothing when there are none. */
 function quoted(source: string, lines: readonly string[]): string[] {
-  return lines.length === 0 ? [] : [`quoted from ${source}:`, ...lines.map((l) => `> ${l}`)];
+  // Every quoted line is untrusted, so it is shown through visible() here, whatever the caller.
+  return lines.length === 0
+    ? []
+    : [`quoted from ${source}:`, ...lines.map((l) => `> ${visible(l)}`)];
 }
 
 /** A feature file as a quoted source: `specs/<feature>/<name> at <commit>`. */
@@ -280,7 +292,9 @@ function noReport(f: SummaryFacts, report: 'verify' | 'security', needs = ''): s
 /** The meaningful lines of a spec section, without list markers. */
 function specSection(spec: string, name: string): string[] {
   const lines = spec.replace(/<!--[\s\S]*?-->/g, '').split('\n');
-  return (section(lines, name) ?? []).filter(meaningful).map(plain);
+  // visible() first, so the trims below can drop nothing but spaces.
+  const shown = (line: string) => visible(line.replace(/^[ \t]+|[ \t\r]+$/g, ''));
+  return (section(lines, name) ?? []).map(shown).filter(meaningful).map(plain);
 }
 
 const noSpec = (f: SummaryFacts) => ({ missing: `no spec.md on ${f.branch ?? 'the branch'}` });
@@ -298,7 +312,7 @@ function securityLines(f: SummaryFacts): string[] {
   );
   const r = checkSecurityReport(report);
   const gaps = r.missing.slice(0, r.missing.length - r.open.length);
-  return quoted(reportSource(f, 'security'), [...shown, ...gaps].map(visible));
+  return quoted(reportSource(f, 'security'), [...shown, ...gaps]);
 }
 
 /** Open findings from both Verify reports, and the waivers in force at the checked head. */
@@ -311,8 +325,8 @@ function mergeRisks(f: SummaryFacts): string[] {
       ? ['Open findings: none in reports/verify.md or reports/security.md']
       : [
           'Open findings:',
-          ...quoted(reportSource(f, 'verify'), review.map(visible)),
-          ...quoted(reportSource(f, 'security'), security.map(visible)),
+          ...quoted(reportSource(f, 'verify'), review),
+          ...quoted(reportSource(f, 'security'), security),
         ]),
     `Waivers in force: ${(f.merge?.waivers ?? []).map(visible).join(', ') || 'none'}`,
   ];
@@ -417,9 +431,7 @@ const rollbackLines = (rollback: DeployView['rollback']): string[] =>
     ? ['No item merged since the last deploy: no release note needed']
     : rollback.flatMap((r) => [
         `Rollback steps for #${String(r.issue)}:`,
-        ...r.notes.flatMap((n) =>
-          quoted(`${visible(n.path)} on ${n.source}`, n.steps.map(visible)),
-        ),
+        ...r.notes.flatMap((n) => quoted(`${visible(n.path)} on ${n.source}`, n.steps)),
       ]);
 
 /** A deploy: each part from its view; issue titles, branches and notes are agent-written. */
@@ -434,7 +446,7 @@ const DEPLOY_PARTS: Readonly<Record<'changed' | 'results' | 'risks', (d: DeployV
             'Items merged:',
             ...d.items.flatMap((i) => [
               `#${String(i.issue)} merged in ${short(i.merge)} from ${visible(i.branch)}`,
-              ...quoted(`issue #${String(i.issue)} (its title, issue text)`, [visible(i.title)]),
+              ...quoted(`issue #${String(i.issue)} (its title, issue text)`, [i.title]),
             ]),
           ]),
       `Other merges: ${d.others.map((o) => `${visible(o.value)} in ${short(o.commit)}`).join(', ') || 'none'}`,
@@ -478,12 +490,15 @@ function changed(f: SummaryFacts, gate: SummaryGate): Part {
     const p = f.pause;
     if (p === undefined) return noPause;
     if (p.items.length === 0) return ['No item changed state since the pause'];
-    const items = p.items.map((i) => `#${String(i.number)} ${i.title}: ${i.states.join(' → ')}`);
+    const items = p.items.map(
+      (i) => `#${String(i.number)} ${visible(i.title)}: ${i.states.map(visible).join(' → ')}`,
+    );
     return ['Items whose state changed since the pause:', ...items];
   }
-  const lines = [`Request #${String(f.issue.number)}: ${f.issue.title}`];
+  const lines = [`Request #${String(f.issue.number)}: ${visible(f.issue.title)}`];
   if (gate === 'admission') {
-    const body = f.issue.body.split('\n').filter((l) => l.trim() !== '');
+    // A CR before the newline ends the line; only lines of spaces and tabs are left out.
+    const body = f.issue.body.split(/\r?\n/).filter((l) => !/^[ \t]*$/.test(l));
     return [...lines, ...quoted(`issue #${String(f.issue.number)}`, body)];
   }
   if (gate === 'spec') {
@@ -493,7 +508,7 @@ function changed(f: SummaryFacts, gate: SummaryGate): Part {
       if (prev.diff.trim() === '')
         return [...lines, `spec.md is unchanged since the approved blob ${short(prev.blob)}`];
       const head = `spec.md changed since the approved blob ${short(prev.blob)} (diff to ${short(f.commit ?? '')}):`;
-      return [...lines, head, ...prev.diff.split('\n').map((l) => `> ${l}`)];
+      return [...lines, head, ...prev.diff.split('\n').map((l) => `> ${visible(l)}`)];
     }
     if (spec === undefined) return noSpec(f);
     if (prev !== undefined) {
@@ -503,7 +518,7 @@ function changed(f: SummaryFacts, gate: SummaryGate): Part {
         'why' in prev
           ? visible(prev.why)
           : `the previously approved spec.md${which} is not available`;
-      const all = quoted(source(f), spec.replace(/\n$/, '').split('\n'));
+      const all = quoted(source(f), spec.replace(/\r?\n$/, '').split(/\r?\n/));
       return [...lines, `${why}: showing the full spec`, ...all];
     }
     const sections = ['Problem', 'Affected areas'].map(
@@ -511,7 +526,7 @@ function changed(f: SummaryFacts, gate: SummaryGate): Part {
     );
     return [...lines, ...quoted(source(f), sections)];
   }
-  if (gate.startsWith('waiver')) lines.push(`Waives ${f.waives ?? ''}`);
+  if (gate.startsWith('waiver')) lines.push(`Waives ${visible(f.waives ?? '')}`);
   if (f.head !== undefined) lines.push(`PR head ${f.head}`);
   const r = f.resign;
   if (r === undefined) return lines;
@@ -531,9 +546,11 @@ function mapping(f: SummaryFacts, gate: SummaryGate): Part {
   if (acs.length === 0) return { missing: 'spec.md defines no acceptance criteria' };
   if (gate === 'spec') {
     const text = new Map<string, string>();
-    for (const line of spec.split('\n')) {
-      const m = /\*\*(AC-\d+)\*\*\s*[—–-]?\s*(.*)$/.exec(line);
-      if (m && !text.has(m[1] ?? '')) text.set(m[1] ?? '', (m[2] ?? '').replace(/\*\*/g, ''));
+    for (const line of spec.split(/\r?\n/)) {
+      // [\s\S], since `.` stops at U+2028 and a stray CR, which would drop the whole text.
+      const m = /\*\*(AC-\d+)\*\*[ \t]*[—–-]?[ \t]*([\s\S]*)$/.exec(line);
+      if (m && !text.has(m[1] ?? ''))
+        text.set(m[1] ?? '', visible((m[2] ?? '').replace(/\*\*/g, '')));
     }
     return quoted(
       source(f),
@@ -558,7 +575,7 @@ function results(f: SummaryFacts, gate: SummaryGate): Part {
     if (covered.length === 0)
       return { missing: `${f.waives ?? ''} covers no weakened test at ${short(f.commit ?? '')}` };
     const head = `weakened tests at ${short(f.commit ?? '')} this waiver covers (run on this laptop):`;
-    return [head, ...covered.map((c) => `${visible(c.target)}: ${c.what}`)];
+    return [head, ...covered.map((c) => `${visible(c.target)}: ${visible(c.what)}`)];
   }
   if (gate === 'waiver-code' && !CODE_CHECKS.has(checkName(f)))
     return {
@@ -576,7 +593,7 @@ function results(f: SummaryFacts, gate: SummaryGate): Part {
     return { missing: noReport(f, 'security', `, which tier ${String(tier)} needs`) };
   return [
     ...mergeResults(f.merge),
-    ...quoted(reportSource(f, 'verify'), lines.map(visible)),
+    ...quoted(reportSource(f, 'verify'), lines),
     ...securityLines(f),
   ];
 }
@@ -623,7 +640,7 @@ function risks(f: SummaryFacts, gate: SummaryGate): Part {
     const p = f.pause;
     if (p === undefined) return noPause;
     // Agents act through the Owner's account, so the login says which account, not who.
-    const by = p.by === undefined ? 'a deleted account' : `${p.by} (GitHub)`;
+    const by = p.by === undefined ? 'a deleted account' : `${visible(p.by)} (GitHub)`;
     const alerts = p.alerts.map((a) => `${a.at} ${a.urgency} ${a.kind}: ${a.text}`);
     return [
       `${p.label} added at ${p.at} by ${by}`,
@@ -633,9 +650,9 @@ function risks(f: SummaryFacts, gate: SummaryGate): Part {
     ];
   }
   const others = f.issue.labels.filter((l) => !/^(?:tier|owner|state|pause):/.test(l));
-  const labels = others.length > 0 ? [`Other labels: ${others.join(', ')}`] : [];
+  const labels = others.length > 0 ? [`Other labels: ${others.map(visible).join(', ')}`] : [];
   if (gate === 'waiver-other') {
-    const target = f.waives ?? '';
+    const target = visible(f.waives ?? '');
     const what = target.startsWith('finding:') ? 'the finding stays unfixed' : 'accepted as is';
     return [`Waiver of ${target} on #${String(f.issue.number)}: ${what}`, ...labels];
   }
@@ -660,12 +677,7 @@ function risks(f: SummaryFacts, gate: SummaryGate): Part {
   if (spec === undefined) return noSpec(f);
   const listed = specSection(spec, 'Risks');
   const merge = gate === 'merge' ? mergeRisks(f) : [];
-  if (listed.length > 0)
-    return [
-      ...tier,
-      ...quoted(source(f), gate === 'merge' ? listed.map(visible) : listed),
-      ...merge,
-    ];
+  if (listed.length > 0) return [...tier, ...quoted(source(f), listed), ...merge];
   if (f.tier === 3) return { missing: 'tier 3 needs a Risks section in spec.md' };
   return [
     ...tier,
@@ -691,7 +703,7 @@ export function buildSummary(facts: SummaryFacts): Summary {
     const rule = GATE_PARTS[gate][key];
     const part = rule === 'n/a' ? ['—'] : PARTS[key](facts, gate);
     if (Array.isArray(part) && part.length > 0)
-      out.push(title, ...part.map((l) => `  ${clean(l)}`));
+      out.push(title, ...part.map((l) => `  ${lastPass(l)}`));
     else if (rule === 'shown') out.push(title, '  unavailable (telemetry missing)');
     else missing.push(`${title}: ${Array.isArray(part) ? 'nothing to show' : part.missing}`);
   }
@@ -700,5 +712,5 @@ export function buildSummary(facts: SummaryFacts): Summary {
   const head = `Approval summary for #${String(facts.issue.number)} (${facts.gate})${at}:`;
   const legend =
     'Lines after "quoted from" are agent text; everything else is computed on this laptop.';
-  return { ok: true, text: `${clean(head)}\n${legend}\n\n${out.join('\n')}\n` };
+  return { ok: true, text: `${lastPass(head)}\n${legend}\n\n${out.join('\n')}\n` };
 }

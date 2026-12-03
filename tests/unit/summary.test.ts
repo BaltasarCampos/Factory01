@@ -291,27 +291,87 @@ describe('gates built later (T053, T068)', () => {
   });
 });
 
-describe('quoted text is cleaned by Unicode category (FR-043)', () => {
-  const shown = (body: string) =>
+describe('quoted text shows what the Owner could not see, as escapes (FR-043)', () => {
+  const admission = (body: string) =>
     part(
       text(facts({ gate: 'approved', issue: { ...ISSUE, body }, files: undefined })),
       'What changed',
-    )[2];
+    );
+  const shown = (body: string) => admission(body)[2];
 
-  it('AC-016: removes control characters (Cc), C0 and C1 alike', () => {
-    expect(shown('Fine\u001b[8m hidden\u0007 \u0085done')).toBe('> Fine[8m hidden done');
+  it.each([
+    [
+      'control characters (Cc), C0 and C1 alike',
+      'a\u001b[8m\u0007\u0085',
+      'a\\u{1b}[8m\\u{7}\\u{85}',
+    ],
+    ['bidi overrides and zero-width characters (Cf)', 'a‮​﻿b', 'a\\u{202e}\\u{200b}\\u{feff}b'],
+    ['a line separator (Zl), so no text can fake a line', 'a b', 'a\\u{2028}b'],
+    ['a paragraph separator (Zp)', 'a b', 'a\\u{2029}b'],
+    ['a tag character', 'a\u{e0041}b', 'a\\u{e0041}b'],
+    ['an unassigned tag code point', 'a\u{e0000}b', 'a\\u{e0000}b'],
+    ['a variation selector', 'a️\u{e0100}b', 'a\\u{fe0f}\\u{e0100}b'],
+    ['Hangul fillers', 'aㅤᅟb', 'a\\u{3164}\\u{115f}b'],
+    ['the combining grapheme joiner', 'a͏b', 'a\\u{34f}b'],
+    ['the braille blank, which shows as a space', 'a⠀b', 'a\\u{2800}b'],
+  ])('AC-016: shows %s', (_name, quoted, expected) => {
+    expect(shown(quoted)).toBe(`> ${expected}`);
   });
 
-  it('AC-016: removes format characters (Cf): bidi overrides and zero-width characters', () => {
-    expect(shown('pay ‮eulav‬ ​now⁦x⁩﻿')).toBe('> pay eulav nowx');
+  it('AC-016: leaves out only lines of spaces and tabs, a CRLF ending the line', () => {
+    expect(admission('one\r\n \t\r\n﻿\r\ntwo').slice(2)).toEqual(['> one', '> \\u{feff}', '> two']);
   });
 
-  it('AC-016: removes line separators (Zl), so no text can fake a line', () => {
-    expect(shown('one Known risks')).toBe('> oneKnown risks');
+  const HIDE = '‮\u{e0041}';
+  const SHOWN = '\\u{202e}\\u{e0041}';
+  const hidden = SPEC.replace('Visitors cannot', `${HIDE}Visitors cannot`).replace(
+    'they see their links.',
+    `they see their links.${HIDE}`,
+  );
+  const risky = `${hidden}\n## Risks\n\n- A leak.${HIDE}\n`;
+  const spec = (over: Partial<SummaryFacts>) =>
+    text(facts({ tier: 3, files: { spec: risky, tasks: TASKS }, ...over }));
+
+  it('AC-092: shows a spec’s sections, acceptance criteria and risks with their escapes', () => {
+    const t = spec({});
+    expect(part(t, 'What changed')).toContain(
+      `> Problem: ${SHOWN}Visitors cannot sign in, so every saved link is public.`,
+    );
+    expect(part(t, 'Spec mapping')[1]).toContain(`they see their links.${SHOWN}`);
+    expect(part(t, 'Known risks')).toContain(`> A leak.${SHOWN}`);
+    expect(t).not.toMatch(/[‮\u{e0041}]/u);
   });
 
-  it('AC-016: removes paragraph separators (Zp)', () => {
-    expect(shown('one two')).toBe('> onetwo');
+  it.each([
+    ['the full spec', { why: 'lost' }, `> ${SHOWN}Visitors cannot`],
+    [
+      'the diff from the last approved spec',
+      { blob: 'a'.repeat(40), diff: `+${HIDE}x` },
+      `> +${SHOWN}x`,
+    ],
+  ])('AC-092: shows %s with its escapes', (_name, previousSpec, expected) => {
+    const changed = part(spec({ previousSpec }), 'What changed').join('\n');
+    expect(changed).toContain(expected);
+  });
+
+  it('AC-092: shows an acceptance criterion past a U+2028, and none of a CRLF spec’s CRs', () => {
+    const split = SPEC.replace('they see their links.', 'they see all links.');
+    const t = text(facts({ files: { spec: split.replace(/\n/g, '\r\n'), tasks: TASKS } }));
+    expect(part(t, 'Spec mapping')[1]).toContain('they see\\u{2028}all links.');
+    expect(t).not.toContain('\\u{d}');
+  });
+
+  it('AC-016: shows the request’s title and labels with their escapes', () => {
+    const issue = { ...ISSUE, title: `Add${HIDE}`, labels: ['tier:2', `type:${HIDE}`] };
+    const t = text(facts({ gate: 'approved', issue, files: undefined }));
+    expect(part(t, 'What changed')[0]).toBe(`Request #42: Add${SHOWN}`);
+    expect(part(t, 'Known risks')[1]).toBe(`Other labels: type:${SHOWN}`);
+  });
+
+  it('AC-016: the last pass shows a line that skipped visible() with its escapes', () => {
+    // The PR head is computed, so no part passes it through visible().
+    const t = text(facts({ gate: 'waiver', waives: 'dep:left-pad@1.0.0', head: `ab${HIDE}️` }));
+    expect(part(t, 'What changed')).toContain(`PR head ab${SHOWN}\\u{fe0f}`);
   });
 });
 
