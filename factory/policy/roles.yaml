@@ -236,6 +236,8 @@ deny_shell:
   - gh extension
   - gh extensions
   - gh ext
+  # gh auth prints the token the session runs with (T084).
+  - gh auth
   - factory approve
   - factory merge
   - factory deploy

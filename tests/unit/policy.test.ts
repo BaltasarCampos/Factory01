@@ -132,6 +132,7 @@ describe('the role permission table (T074, T081)', () => {
     expect(policy.denyShell).toEqual(
       expect.arrayContaining(['gh alias set', 'gh alias import', 'gh config set', 'gh extension']),
     );
+    expect(policy.denyShell).toEqual(expect.arrayContaining(['gh auth']));
   });
 
   it('denies every role the guardrail paths, and only Define may write the brief', () => {

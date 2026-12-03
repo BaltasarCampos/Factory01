@@ -595,6 +595,7 @@ describe('the view rests on the ledger, never on comment order (T030)', { timeou
     const r = await t.approve(`${DOOR}\u0000\n`);
 
     expect(r.stdout).toContain('> +- A back door.');
+    expect(r.stdout).toContain('> +\\u{0}');
     expect(r.stdout).not.toContain('Binary files');
   });
 

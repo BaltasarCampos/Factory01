@@ -130,6 +130,12 @@ describe('station prompts (T072)', () => {
     expect(text.split('#42 Add login\n\nA3. SQLite\n```')).toHaveLength(4);
   });
 
+  it('deletes default-ignorable characters, which a session could read as text (FR-043)', () => {
+    const text = render(2, { title: 'Add\ufe0f lo\u{e0000}gin\u3164\u202e' });
+    expect(text).toContain('Add login');
+    expect(text).not.toMatch(/[\ufe0f\u{e0000}\u3164\u202e]|\\u\{/u);
+  });
+
   it('fills placeholders once: text from the issue is never expanded again', () => {
     const text = render(2, {
       title: 'Add {{repo}} login $ARGUMENTS',

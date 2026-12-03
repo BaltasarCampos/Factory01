@@ -277,9 +277,24 @@ describe('test: waivers (T151, AC-061)', () => {
     expect(item()?.comments).toHaveLength(2);
     expect(inbox()).toEqual([
       expect.stringMatching(
-        /^<!-- factory-alert id=\w+ urgency=urgent kind=tampering -->\n\n#7: the head eeeeeeeeeeee/,
+        /^<!-- factory-alert id=\w+ urgency=urgent kind=tampering -->\n\n#7: the waived head eeeeeeeeeeee/,
       ),
     ]);
+  });
+
+  it('T178: two attempts on a rewritten branch alert once, naming the way out', async () => {
+    seed(first, { waives: 'test:tests/calc.test.ts#adds', head: 'e'.repeat(40) });
+
+    const once = await approve('test:tests/calc.test.ts#adds');
+    const again = await approve('test:tests/calc.test.ts#adds');
+
+    expect(again).toEqual(once);
+    expect(once.stderr).toContain('close the item and file it again');
+    expect(inbox()).toHaveLength(1);
+    expect(inbox()[0]).toContain(
+      `the PR head ${first.slice(0, 12)}: the branch was rewritten; close the item and file it again`,
+    );
+    expect(inbox()[0]).not.toContain('calc.test.ts');
   });
 
   it('T030: an email that cannot be triggered still refuses with the alert posted and pending', async () => {
