@@ -259,8 +259,8 @@ branch from replaying old approvals into a second merge.
 Every signing command shows a summary before it asks for the passphrase. The command builds each
 part itself from signed records, git and GitHub, never from an agent's summary; agent-written
 text (issue, spec, reports) is shown as "quoted from <file> at <commit>", and every line shows each
-Unicode `Cc`, `Cf`, `Zl`, `Zp` and `Default_Ignorable_Code_Point` character, every space but U+0020
-and U+2800 as an escape, never deleted, newline kept between lines (tab escaped). `approve`
+Unicode `Cc`, `Cf`, `Zl`, `Zp` and `Default_Ignorable_Code_Point` character, every space but U+0020,
+and U+2800, as an escape, never deleted, newline kept between lines (tab escaped). `approve`
 reads the item branch once, at one resolved commit, and refuses a code-gate waiver when the PR
 head is another commit. A spec re-approval finds the last approval with main's pinned
 `allowed_signers` and `revoked_keys`; when that spec.md blob is not available (only a rewritten
