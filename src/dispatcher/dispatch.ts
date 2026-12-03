@@ -1,6 +1,7 @@
 // One dispatcher pass (contracts/cli.md `factory dispatch`, FR-016f): read the config on main,
-// check the two copies of the Owner key, derive pause state, admit issues, verify every `owner:`
-// label, apply each item's transition through `state:` labels, and start at most one session.
+// check the two copies of the Owner key, keep the inbox locked, derive pause state, admit issues,
+// verify every `owner:` label, apply each item's transition through `state:` labels, and start at
+// most one session.
 //
 // The dispatcher is itself an agent session with a shell, so its decisions are advisory
 // (data-model.md § State machine): only signed records, signed commits and the laptop's checks
@@ -50,6 +51,7 @@ import {
   recoverIntakeSession,
 } from './intake-events.js';
 import { type LabelEvent } from '../pause/derive.js';
+import { enforcedLock } from './inbox-lock.js';
 import { enforcedPause } from './pause-enforce.js';
 import { listOpenIssues, notAdmitted, TooManyOpen, type IssueSummary } from './admission.js';
 import {
@@ -363,6 +365,8 @@ export async function dispatchOnce(ctx: DispatchContext): Promise<PassResult> {
     await alertOnce({ urgency: 'urgent', kind, text: `line stopped: ${keyCheck.reason}` });
     return { ...result, halted: keyCheck.reason };
   }
+  const unlocked = await enforcedLock(inbox);
+  if (unlocked !== undefined) return { ...result, halted: unlocked };
   const pause = await enforcedPause(inbox, inboxComments, {
     keys,
     secondCopy,

@@ -426,7 +426,7 @@ describe('factory approve (AC-068)', { timeout: 60_000 }, () => {
 
     expect(r.stderr).toBe('');
     expect(r.stdout).not.toMatch(/changed since the approved blob|is not available/);
-    expect(r.stdout).toMatch(/> Problem: Visitors cannot sign in\./);
+    expect(r.stdout).toMatch(/> ## Problem\n {2}> \n {2}> Visitors cannot sign in\./);
   });
 
   it("refuses when the item's approved record is signed with a key main's release revokes (AC-085)", async () => {

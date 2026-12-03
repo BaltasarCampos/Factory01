@@ -24,6 +24,12 @@ export interface FakeComment {
   app?: string;
 }
 
+export interface FakeLockEvent {
+  event: 'locked' | 'unlocked';
+  actor: { login: string } | null;
+  created_at: string;
+}
+
 export interface FakeIssue {
   number: number;
   title: string;
@@ -34,6 +40,10 @@ export interface FakeIssue {
   comments: FakeComment[];
   events: FakeLabelEvent[];
   isPinned: boolean;
+  /** A seeded issue is locked unless it says otherwise, as an installed inbox is. */
+  locked: boolean;
+  /** Lock and unlock events, which the timeline lists with the label events. */
+  lockEvents?: FakeLockEvent[];
   createdAt: string;
 }
 
@@ -77,6 +87,8 @@ export interface FakeRepo {
   postsThrough?: string;
   /** A comment that lands right after this issue's timeline is next read, once. */
   landsAfterTimeline?: { issue: number; comment: FakeComment };
+  /** What `gh issue lock` fails with; unset, it locks. */
+  lockFailure?: string;
   /** What `gh workflow run` fails with; unset, it starts a run. */
   workflowFailure?: string;
   /** Canned responses for other `gh api` paths, keyed by path without the leading slash. */
@@ -119,6 +131,7 @@ function normaliseRepo(repo: DeepPartialRepo, clock: string): FakeRepo {
     ...(repo.copiedBy === undefined ? {} : { copiedBy: repo.copiedBy }),
     ...(repo.postsThrough === undefined ? {} : { postsThrough: repo.postsThrough }),
     ...(repo.workflowFailure === undefined ? {} : { workflowFailure: repo.workflowFailure }),
+    ...(repo.lockFailure === undefined ? {} : { lockFailure: repo.lockFailure }),
     ...(repo.landsAfterTimeline === undefined
       ? {}
       : { landsAfterTimeline: repo.landsAfterTimeline }),
@@ -133,6 +146,8 @@ function normaliseRepo(repo: DeepPartialRepo, clock: string): FakeRepo {
       comments: i.comments ?? [],
       events: i.events ?? [],
       isPinned: i.isPinned ?? false,
+      locked: i.locked ?? true,
+      ...(i.lockEvents === undefined ? {} : { lockEvents: i.lockEvents }),
       createdAt: i.createdAt ?? clock,
     })),
     prs: (repo.prs ?? []).map((p) => ({
@@ -550,6 +565,7 @@ function issueCommand(state: FakeGhState, sub: string | undefined, p: Parsed, ou
         comments: [],
         events: [],
         isPinned: false,
+        locked: false,
         createdAt: tick(state),
       };
       repo.issues.push(issue);
@@ -581,6 +597,14 @@ function issueCommand(state: FakeGhState, sub: string | undefined, p: Parsed, ou
       const text = flag(p, 'comment');
       if (text !== undefined) addComment(state, issue, text);
       issue.state = 'CLOSED';
+      return;
+    }
+    case 'lock': {
+      const issue = findIssue(repo, p.positional[0]);
+      if (repo.lockFailure !== undefined) throw new GhFailure(repo.lockFailure);
+      issue.locked = true;
+      const by = { login: actor(state) };
+      (issue.lockEvents ??= []).push({ event: 'locked', actor: by, created_at: tick(state) });
       return;
     }
     case 'pin': {
@@ -725,7 +749,8 @@ function apiCommand(state: FakeGhState, p: Parsed, out: string[]): void {
     // Pull requests are issues: GitHub serves their timeline at the same path.
     const item = repo.issues.find((i) => i.number === n) ?? repo.prs.find((p) => p.number === n);
     if (!item) throw new GhFailure('Not Found (HTTP 404)');
-    const events = [...(item.events ?? [])].sort((a, b) =>
+    const locks = 'lockEvents' in item ? (item.lockEvents ?? []) : [];
+    const events = [...(item.events ?? []), ...locks].sort((a, b) =>
       a.created_at.localeCompare(b.created_at),
     );
     out.push(pagesOut(state, events, paginate));
@@ -743,6 +768,13 @@ function apiCommand(state: FakeGhState, p: Parsed, out: string[]): void {
     const item = repo.issues.find((i) => i.number === n) ?? repo.prs.find((p) => p.number === n);
     if (!item) throw new GhFailure('Not Found (HTTP 404)');
     out.push(pagesOut(state, item.comments.map(restComment), paginate));
+    return;
+  }
+  const one = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(path);
+  if (one) {
+    const repo = getRepo(state, one[1] ?? '');
+    const issue = findIssue(repo, one[2]);
+    out.push(JSON.stringify(repo.api[path] ?? { number: issue.number, locked: issue.locked }));
     return;
   }
   const list = /^repos\/([^/]+\/[^/]+)\/issues\?(.*)$/.exec(path);

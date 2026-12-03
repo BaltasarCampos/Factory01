@@ -40,13 +40,24 @@ export const meaningful = (line: string) => {
   return text !== '' && !/^\[[^\]]*\]$/.test(text);
 };
 
+export interface Section {
+  /** 0-based index of the first content line; a labelled section's is its own line. */
+  first: number;
+  /** The index of its heading line; a labelled section has none. */
+  heading?: number;
+  lines: string[];
+}
+
 /** The section's content lines, or undefined when the spec has no such section. */
-export function section(lines: readonly string[], name: string): string[] | undefined {
+export const section = (lines: readonly string[], name: string) => sectionAt(lines, name)?.lines;
+
+/** As `section`, with where the lines are. */
+export function sectionAt(lines: readonly string[], name: string): Section | undefined {
   const heading = new RegExp(`^(#{2,})\\s+${escape(name)}\\b`, 'i');
   const labelled = new RegExp(`^\\*\\*${escape(name)}:?\\*\\*:?(.*)$`, 'i');
   for (const [i, line] of lines.entries()) {
     const label = labelled.exec(line);
-    if (label) return [label[1] ?? ''];
+    if (label) return { first: i, lines: [label[1] ?? ''] };
     const level = heading.exec(line)?.[1]?.length;
     if (level === undefined) continue;
     const rest = lines.slice(i + 1);
@@ -54,7 +65,7 @@ export function section(lines: readonly string[], name: string): string[] | unde
       const next = /^(#+)\s/.exec(l)?.[1]?.length;
       return next !== undefined && next <= level;
     });
-    return end === -1 ? rest : rest.slice(0, end);
+    return { first: i + 1, heading: i, lines: end === -1 ? rest : rest.slice(0, end) };
   }
   return undefined;
 }
@@ -76,7 +87,7 @@ const KEYWORDS = ['Given', 'When', 'Then'].map((k) => new RegExp(`\\b${k}\\b`));
 const BOLD_KEYWORD = /\*\*(?:Given|When|Then)\b/i;
 
 /** Comments blanked, keeping line numbers. */
-const uncommented = (text: string) =>
+export const uncommented = (text: string) =>
   text.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, '')).split('\n');
 
 /** Every criterion line of a spec, with its ID or what is wrong with it. */
@@ -102,6 +113,38 @@ export function criterionLines(text: string): CriterionLine[] {
     if (ids > 1)
       return [{ ...at, problem: `criterion line with ${String(ids)} **AC-###** IDs; exactly one` }];
     return [{ ...at, id: lead }];
+  });
+}
+
+const indent = (line: string) => /^[ \t]*/.exec(line)?.[0].length ?? 0;
+
+/**
+ * Each line `criterionLines` counts under an ID, with its continuation lines, as written: every
+ * line indented deeper, and an unindented one that carries on its paragraph. Another criterion's
+ * ID ends it, as does a heading, a list item or a paragraph no deeper than it.
+ */
+export function criteria(text: string): { id: string; lines: string[] }[] {
+  const written = text.split('\n');
+  const read = uncommented(text);
+  const found = criterionLines(text);
+  const ids = new Set(found.flatMap((c) => (c.id === undefined ? [] : [c.line - 1])));
+  return found.flatMap(({ line, id }) => {
+    if (id === undefined) return [];
+    const start = line - 1;
+    let end = start;
+    let blank = false;
+    for (let i = start + 1; i < read.length && !ids.has(i); i++) {
+      const next = read[i] ?? '';
+      if (next.trim() === '') {
+        blank = true;
+        continue;
+      }
+      const deeper = indent(next) > indent(read[start] ?? '');
+      if (!deeper && (blank || /^\s*#+\s/.test(next) || LIST_ITEM.test(next))) break;
+      end = i;
+      blank = false;
+    }
+    return [{ id, lines: written.slice(start, end + 1) }];
   });
 }
 

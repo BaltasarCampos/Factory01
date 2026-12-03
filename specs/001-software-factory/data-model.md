@@ -259,8 +259,8 @@ branch from replaying old approvals into a second merge.
 Every signing command shows a summary before it asks for the passphrase. The command builds each
 part itself from signed records, git and GitHub, never from an agent's summary; agent-written
 text (issue, spec, reports) is shown as "quoted from <file> at <commit>", and every line shows each
-Unicode `Cc`, `Cf`, `Zl`, `Zp` and `Default_Ignorable_Code_Point` character, every space but U+0020
-and U+2800 as an escape, never deleted, newline kept between lines (tab escaped). `approve`
+Unicode `Cc`, `Cf`, `Zl`, `Zp` and `Default_Ignorable_Code_Point` character, every space but U+0020,
+and U+2800, as an escape, never deleted, newline kept between lines (tab escaped). `approve`
 reads the item branch once, at one resolved commit, and refuses a code-gate waiver when the PR
 head is another commit. A spec re-approval finds the last approval with main's pinned
 `allowed_signers` and `revoked_keys`; when that spec.md blob is not available (only a rewritten
@@ -274,7 +274,7 @@ missing the summary says "unavailable (telemetry missing)" and goes on.
 | Gate | What changed | Spec mapping | Tests and review | Usage spent | Known risks |
 |------|--------------|--------------|------------------|-------------|-------------|
 | Item approval (`approve <issue>`) | R: the request (issue title and body) | — | — | S: estimate for the proposed lane and weekly headroom left | R: the tier (the proposed `tier:` label or `--tier`); other labels shown only if present |
-| Spec approval (`approve <issue> spec`) | R: first approval — Problem and Affected areas; re-approval — `spec.md` diff from the previously approved blob to the one signed, or the full spec (§ Earlier records) | R: each `AC-###` listed; none → refuse | — | S | R: tier; at tier 3 the spec's Risks section (none → refuse) |
+| Spec approval (`approve <issue> spec`) | R: first approval — the whole `spec.md` at the commit being signed; re-approval — `spec.md` diff from the previously approved blob to the one signed, or the full spec (§ Earlier records) | R: each `AC-###` listed; none → refuse | — | S | R: tier; at tier 3 the spec's Risks section (none → refuse) |
 | Waiver, pre-build `gate:` | R: target | — | — | S | R: tier |
 | Waiver, code `gate:` | R: target; PR head (= the commit read); diffstat since the merge base; after the head moved, the diff since the waived head, or the interdiff of the item's own changes when the merge base moved, or, when the earlier record cannot be relied on, the item's whole change from its merge base (§ Earlier records); a re-sign refused when the waived head is gone, the whole view included (T151, T178) | R: each `AC-###` → its test tasks | R: the waived gate's result | S | R: tier; what the waiver lets through, computed from the waived check (for `red-green`, the criteria whose tests do not go from failing to passing) |
 | Waiver, other targets (`finding:`, `dep:`, `check:`) | R: target | — | — | — | R: what stays unfixed or accepted |

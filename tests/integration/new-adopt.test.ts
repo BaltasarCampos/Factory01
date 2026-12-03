@@ -203,6 +203,7 @@ describe('install steps (AC-003)', { timeout: 60_000 }, () => {
     expect(project?.visibility).toBe('private');
     const inbox = project?.issues.find((i) => i.number === inboxIssue);
     expect(inbox).toMatchObject({ isPinned: true, state: 'OPEN', title: 'Factory inbox' });
+    expect(inbox?.locked).toBe(true);
   });
 
   it('AC-003: creates every owner:, state:, tier:, pause:, type: and priority: label, and none twice', async () => {
