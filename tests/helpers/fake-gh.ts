@@ -75,6 +75,8 @@ export interface FakeRepo {
   copiedBy?: string;
   /** The App each `gh issue comment` is marked as posted through. */
   postsThrough?: string;
+  /** A comment that lands right after this issue's timeline is next read, once. */
+  landsAfterTimeline?: { issue: number; comment: FakeComment };
   /** What `gh workflow run` fails with; unset, it starts a run. */
   workflowFailure?: string;
   /** Canned responses for other `gh api` paths, keyed by path without the leading slash. */
@@ -117,6 +119,9 @@ function normaliseRepo(repo: DeepPartialRepo, clock: string): FakeRepo {
     ...(repo.copiedBy === undefined ? {} : { copiedBy: repo.copiedBy }),
     ...(repo.postsThrough === undefined ? {} : { postsThrough: repo.postsThrough }),
     ...(repo.workflowFailure === undefined ? {} : { workflowFailure: repo.workflowFailure }),
+    ...(repo.landsAfterTimeline === undefined
+      ? {}
+      : { landsAfterTimeline: repo.landsAfterTimeline }),
     api: repo.api ?? {},
     issues: (repo.issues ?? []).map((i) => ({
       number: i.number,
@@ -724,6 +729,11 @@ function apiCommand(state: FakeGhState, p: Parsed, out: string[]): void {
       a.created_at.localeCompare(b.created_at),
     );
     out.push(pagesOut(state, events, paginate));
+    const late = repo.landsAfterTimeline;
+    if (late?.issue === n) {
+      item.comments.push(late.comment);
+      delete repo.landsAfterTimeline;
+    }
     return;
   }
   const thread = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/comments(\?per_page=\d+)?$/.exec(path);

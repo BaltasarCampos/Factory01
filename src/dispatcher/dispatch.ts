@@ -49,7 +49,8 @@ import {
   intakeSeed,
   recoverIntakeSession,
 } from './intake-events.js';
-import { derivePause, resumeEntries, type LabelEvent } from '../pause/derive.js';
+import { type LabelEvent } from '../pause/derive.js';
+import { enforcedPause } from './pause-enforce.js';
 import { listOpenIssues, notAdmitted, TooManyOpen, type IssueSummary } from './admission.js';
 import {
   createItemBranch,
@@ -362,14 +363,13 @@ export async function dispatchOnce(ctx: DispatchContext): Promise<PassResult> {
     await alertOnce({ urgency: 'urgent', kind, text: `line stopped: ${keyCheck.reason}` });
     return { ...result, halted: keyCheck.reason };
   }
-  const resumes = resumeEntries(inboxComments, {
+  const pause = await enforcedPause(inbox, inboxComments, {
     keys,
     secondCopy,
     ...(ctx.previousNewest === undefined ? {} : { previousNewest: ctx.previousNewest }),
     repo,
     inboxIssue: config.inbox_issue,
   });
-  const pause = derivePause(await timeline(repo, config.inbox_issue, options), resumes);
   const released = releasedHeads(inboxComments, { keys, repo, inboxIssue: config.inbox_issue });
   if (pause.line) return { ...result, halted: 'pause:line in effect' };
 
