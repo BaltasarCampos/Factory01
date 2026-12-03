@@ -258,8 +258,9 @@ branch from replaying old approvals into a second merge.
 
 Every signing command shows a summary before it asks for the passphrase. The command builds each
 part itself from signed records, git and GitHub, never from an agent's summary; agent-written
-text (issue, spec, reports) is shown as "quoted from <file> at <commit>", and every line has each
-Unicode `Cc`, `Cf`, `Zl` and `Zp` character removed except newline (tab included). `approve`
+text (issue, spec, reports) is shown as "quoted from <file> at <commit>", and every line shows each
+Unicode `Cc`, `Cf`, `Zl`, `Zp` and `Default_Ignorable_Code_Point` character, every space but U+0020
+and U+2800 as an escape, never deleted, newline kept between lines (tab escaped). `approve`
 reads the item branch once, at one resolved commit, and refuses a code-gate waiver when the PR
 head is another commit. A spec re-approval finds the last approval with main's pinned
 `allowed_signers` and `revoked_keys`; when that spec.md blob is not available (only a rewritten
@@ -365,7 +366,10 @@ lifts nothing; a fast one only makes the record lift pauses that already exist. 
 also warns when the laptop clock differs from GitHub's (`Date` header of the API response) by
 more than 60 seconds.
 
-If `paused(scope)` and the label is absent → re-apply label, urgent alert (AC-076).
+If `paused(scope)` and the label is absent → urgent alert, then re-apply the label, one alert per
+removal (AC-076). The dispatcher reads the inbox comments again after the timeline that shows the
+label gone, since `factory resume` posts its record before it removes the label. A resume record's
+check that cannot run, or a failed re-apply, stops the pass.
 
 ## Event
 
