@@ -43,6 +43,16 @@ describe('the command guard: each role runs its own commands (T084, T075)', () =
     ['integrator', 'git merge --abort'],
     ['integrator', 'git diff --name-only'],
     ['intake', 'gh issue view 12 >&2'],
+    ['intake', 'gh issue list --search login'],
+    ['intake', 'gh issue comment 12 --body x'],
+    ['intake', 'gh issue edit 12 --add-label tier:2'],
+    ['intake', 'gh issue create --title x --body y --label security'],
+    ['define', 'gh issue list'],
+    ['define', 'gh issue view 3'],
+    ['define', 'gh issue edit 3 --remove-label tier:1'],
+    ['ops', 'gh issue view 3'],
+    ['ops', 'gh issue list'],
+    ['ops', 'gh issue create --title x --body y'],
     ['define', 'gh issue create --title x --body y'],
     ['release', 'git log --oneline origin/main'],
     ['security', 'gitleaks detect --no-git'],
@@ -462,7 +472,49 @@ describe('the command guard: the deny rules, and what to use instead (T084, T075
     ['ops', 'gh issue -R o/r edit 1 --add-label state:x', /^label: /],
     ['ops', 'gh issue --repo o/r edit 1 --add-label=owner:x', /^label: /],
     ['intake', 'gh issue list --label state:approved', /^allowed$/],
-    ['intake', 'gh issue -R o/r list -l state:approved', /^allowed$/],
+    [
+      'intake',
+      'gh issue -R o/r list -l state:approved',
+      /^allowlist: .*use the subcommand right after gh issue, with options after it;/,
+    ],
+    ['intake', 'gh issue -R o/r lock 1', /^allowlist: /],
+    ['coach', 'gh pr --repo o/r view 1', /^allowlist: .*right after gh pr,/],
+    ['intake', 'gh issue list -R o/r -l state:approved', /^allowed$/],
+    // Every other subcommand.
+    ['intake', 'gh issue delete 1 --yes', /^allowlist: /],
+    ['intake', 'gh issue transfer 1 o/other', /^allowlist: /],
+    ['intake', 'gh issue close 1', /^allowlist: /],
+    ['intake', 'gh issue unpin 1', /^allowlist: /],
+    ['intake', 'gh issue new --title x', /^allowlist: /],
+    ['define', 'gh issue comment 1 --body x', /^allowlist: /],
+    ['ops', 'gh issue comment 1 --body x', /^allowlist: /],
+    ['ops', 'gh issue delete 1', /^allowlist: /],
+    // The account's last comment, which is the Owner's too.
+    ['intake', 'gh issue comment 1 --edit-last --body x', /^option: .*edits or deletes/],
+    ['intake', 'gh issue comment 1 --delete-last', /^option: /],
+    ['intake', 'gh issue comment 1 --delete-last=true --yes', /^option: /],
+    ['intake', "gh issue comment 1 '--edit-last=1' -b x", /^option: /],
+    ['reviewer', 'gh pr comment 7 --body x --edit-last=false', /^option: /],
+    ['reviewer', 'gh pr comment --delete-last 7', /^option: /],
+    ['integrator', 'gh pr comment 7 --delete-last', /^option: /],
+    // Of gh label only list, which is on no role's list.
+    ['intake', 'gh label delete owner:approved --yes', /^label: .*no session changes the labels/],
+    ['define', 'gh label edit owner:approved --name x', /^label: /],
+    ['ops', 'gh label create x', /^label: /],
+    ['ops', 'gh label clone o/other', /^label: /],
+    ['ops', 'gh label -R o/r list', /^label: /],
+    ['ops', 'gh label list', /^allowlist: /],
+    // A pause label removed, in every form, and a value gh would read as another through CSV.
+    ['ops', 'gh issue edit 1 --remove-label=pause:line', /^label: refused: removing/],
+    ['ops', 'gh issue edit 1 --remove-label bug,Pause:Line', /^label: refused: removing/],
+    ['ops', "gh issue edit 1 --remove-label ' PAUSE:build '", /^label: refused: removing/],
+    ['integrator', 'gh pr edit 7 --remove-label pause:line', /^label: refused: removing/],
+    ['ops', `gh issue edit 1 --remove-label '"pause:line"'`, /^label: .*a double quote/],
+    ['ops', `gh issue edit 1 --remove-label='bug,"pause:line"'`, /^label: .*a double quote/],
+    ['intake', `gh issue edit 1 --add-label '"owner:approved"'`, /^label: .*a double quote/],
+    ['intake', "gh issue edit 1 --add-label 'bug, Owner:approved '", /^label: refused: adding/],
+    ['define', `gh issue create -t x -b y -l '"state:x"'`, /^label: .*a double quote/],
+    ['define', 'gh issue create -t x -b y \'-l"state:x"\'', /^label: .*a double quote/],
     // Paths no session may read, ~ after = or : as home.
     ['builder', 'git show HEAD:.env', /read: refused: HEAD:\.env, a path no session may read/],
     [
@@ -500,6 +552,29 @@ describe('the command guard: the deny rules, and what to use instead (T084, T075
     ['builder', 'npx tsc', /use npm run, with a script in package\.json;/],
   ])('%s: %j', (role, command, expected) => {
     expect(refusal(role, command)).toMatch(expected);
+  });
+
+  it.each([
+    'gh issue lock 1',
+    'gh issue unlock 1',
+    'gh pr lock 7',
+    'gh pr unlock 7',
+    'gh alias set co "issue delete"',
+    'gh alias import aliases.yml',
+    'gh config set pager less',
+    'gh extension install o/ext',
+    'gh extensions list',
+    'gh ext exec x',
+  ])('refuses %j to every role with a shell, whatever its list holds', (command) => {
+    const roles = ROLES.filter((role) => policy.roles[role].shell.length > 0);
+    // A list widened to all of gh still meets the deny rule.
+    const wide = structuredClone(policy);
+    for (const role of roles) wide.roles[role].shell = ['gh'];
+    for (const role of roles)
+      expect(checkBash(wide, { role, command, ...PLACES }), role).toMatchObject({
+        allowed: false,
+        rule: 'deny-shell',
+      });
   });
 
   it('refuses each program that runs a string of its own, for the Builder and Define', () => {

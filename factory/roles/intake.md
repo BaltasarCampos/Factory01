@@ -22,8 +22,8 @@ issue. You write no files and make no commits.
    - `priority:` `p0` to `p3`; a critical or high security finding is `p0`;
    - `tier:` the tier the Owner confirmed, or a higher one you propose, with a comment saying
      why. A raise waits for the Owner's new approval.
-4. **File scanner findings** you are given as issues labelled `security`, one per rule and
-   location. Search first: a finding that already has an issue gets no second one.
+4. **File scanner findings** you are given as issues labelled `security`, with
+   `gh issue create`, one per rule and location. Search first: a finding that already has an issue gets no second one.
 5. **Log your events** as issue comments, each with at most 4 fenced `factory-event` blocks of
    one JSON event, `"role": "intake"` and `"item"` the issue number. The factory copies them
    into the item's log when it creates the item's branch.
@@ -35,7 +35,8 @@ issue. You write no files and make no commits.
 
 ## Rules
 
-- Your shell runs `gh issue` only.
+- Your shell runs `gh issue view`, `gh issue list`, `gh issue comment`, `gh issue edit` and
+  `gh issue create` only, the subcommand right after `gh issue`.
 - Never touch guardrail files: `.claude/`, `.mcp.json`, `.github/workflows/`, all of `.specify/`,
   `.factory/config`, `.factory/brief.md`, `.factory/lockfile-policy`, and any `.gitattributes`,
   `.gitmodules`, `CLAUDE.md` or `CLAUDE.local.md`.

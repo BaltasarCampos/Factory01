@@ -176,7 +176,9 @@ the whole instead, the full spec or the item's change from its merge base, when 
 is gone, edited or under a revoked key (its gate and time are then unknown, so it counts for every
 view of the item), when two share its time, or when a record signed as late verifies and the ledger
 lacks it. A gone or edited comment raises one urgent `tampering` alert. None of this refuses to sign,
-and the ledger keeps every line (T030; Owner decisions 2026-11-28 and 2026-12-01).
+and the ledger keeps every line (T030; Owner decisions 2026-11-28 and 2026-12-01). The one refusal is
+T178's: before a waiver view shows the whole, the head of every record for the target that verifies
+under main's keys must be in the PR head's history, or nothing is signed and the Owner is alerted.
 
 ## Pull request merge checks
 
@@ -273,7 +275,7 @@ missing the summary says "unavailable (telemetry missing)" and goes on.
 | Item approval (`approve <issue>`) | R: the request (issue title and body) | — | — | S: estimate for the proposed lane and weekly headroom left | R: the tier (the proposed `tier:` label or `--tier`); other labels shown only if present |
 | Spec approval (`approve <issue> spec`) | R: first approval — Problem and Affected areas; re-approval — `spec.md` diff from the previously approved blob to the one signed, or the full spec (§ Earlier records) | R: each `AC-###` listed; none → refuse | — | S | R: tier; at tier 3 the spec's Risks section (none → refuse) |
 | Waiver, pre-build `gate:` | R: target | — | — | S | R: tier |
-| Waiver, code `gate:` | R: target; PR head (= the commit read); diffstat since the merge base; after the head moved, the diff since the waived head, or the interdiff of the item's own changes when the merge base moved, and a re-sign refused when the waived head is gone (T151, T178) | R: each `AC-###` → its test tasks | R: the waived gate's result | S | R: tier; what the waiver lets through, computed from the waived check (for `red-green`, the criteria whose tests do not go from failing to passing) |
+| Waiver, code `gate:` | R: target; PR head (= the commit read); diffstat since the merge base; after the head moved, the diff since the waived head, or the interdiff of the item's own changes when the merge base moved, or, when the earlier record cannot be relied on, the item's whole change from its merge base (§ Earlier records); a re-sign refused when the waived head is gone, the whole view included (T151, T178) | R: each `AC-###` → its test tasks | R: the waived gate's result | S | R: tier; what the waiver lets through, computed from the waived check (for `red-green`, the criteria whose tests do not go from failing to passing) |
 | Waiver, other targets (`finding:`, `dep:`, `check:`) | R: target | — | — | — | R: what stays unfixed or accepted |
 | Merge, item | R: diffstat of the checked head; every changed test file, even when its counts net to zero; every removed, skipped, focused or retried test, removed assertion and changed setup or helper file (AC-061), each with the `test:` waiver that covers it, or "none" | R: each `AC-###` → its tagged tests | R: CI on the checked head; verify report | S | R: tier; open findings; waivers in force |
 | Merge, Define / upgrade / log / factory repository | R: the pull request and branch; diffstat of the merge result against main, labelled so, since main may have moved since the branch was cut (Owner decision 2026-10-13, slice 22c) | — | R: CI on the checked head; the branch's own check: Define output check, manifest equality, the log rules, the factory-repository path rule | — | R: upgrade — the keys it revokes and the in-flight items whose approvals used them; Define, log and factory repository — the per-branch check results |

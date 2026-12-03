@@ -58,6 +58,18 @@ function read(line: LedgerLine, at: LedgerView): ApprovalRecord | Unread {
   return { comment, how: revoked ? 'signed with a revoked key' : 'edited' };
 }
 
+/** Every record `wanted` picks among the item's comments that verifies, whatever the ledger says. */
+export function verifiedRecords(
+  at: LedgerView,
+  wanted: (record: ApprovalRecord) => boolean,
+): ApprovalRecord[] {
+  return at.comments.flatMap((c) => {
+    const held = recordIn(c, at);
+    if (held === undefined || !wanted(held.record)) return [];
+    return signatureHolds(held.signed, at.keys, at.env) ? [held.record] : [];
+  });
+}
+
 /**
  * The newest record `wanted` picks, and every line that cannot be read. Such a line counts for
  * every view, since its gate is unknown, and as newer than every line before it, as its time is.

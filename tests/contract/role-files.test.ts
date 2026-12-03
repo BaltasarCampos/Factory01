@@ -98,6 +98,20 @@ const files = readdirSync(DIR).sort();
 const names = Object.keys(TOOLS);
 
 describe('the role files (T070, T071)', () => {
+  it('put the subcommand right after gh issue and gh pr, there and in the prompts (T084)', () => {
+    const prompts = join(DIR, '..', 'prompts');
+    const shipped = [DIR, prompts].flatMap((dir) =>
+      readdirSync(dir).map((file) => readFileSync(join(dir, file), 'utf8')),
+    );
+    const after = shipped.flatMap((text) =>
+      [...text.replace(/\s+/g, ' ').matchAll(/\bgh (?:issue|pr)\b ?([^\s`,.;:]*)/g)].map(
+        (m) => m[1] ?? '',
+      ),
+    );
+    expect(after.length).toBeGreaterThan(0);
+    expect(after.filter((word) => word.startsWith('-'))).toEqual([]);
+  });
+
   it('are one file per role, named after it, for every role', () => {
     expect(files).toEqual(ROLES.map((n) => `${n}.md`).sort());
     expect([...names].sort()).toEqual([...ROLES].sort());

@@ -60,7 +60,9 @@ describe('the role permission table (T074, T081)', () => {
   });
 
   it('gives each role with a shell only its prefixes, and a role without Bash none', () => {
-    expect(row('intake').shell).toEqual(['gh issue']);
+    const issue = (...names: string[]) => names.map((name) => `gh issue ${name}`);
+    expect(row('intake').shell).toEqual(issue('view', 'list', 'comment', 'edit', 'create'));
+    expect(row('ops').shell).toEqual(issue('view', 'list', 'create', 'edit'));
     for (const role of ['spec', 'planner'] as const) expect(row(role).shell, role).toEqual([]);
     // Builder's and Define's git and npm as explicit subcommands (T084).
     const git = ['git status', 'git diff', 'git log', 'git show', 'git add', 'git commit'];
@@ -69,7 +71,7 @@ describe('the role permission table (T074, T081)', () => {
       [...npm, ...git, 'git restore', 'git rm', 'git mv'].concat([
         'git ls-files',
         'git grep',
-        'gh issue',
+        ...issue('create', 'list', 'view', 'edit'),
       ]),
     );
     expect(row('builder').shell).toEqual(
@@ -90,6 +92,12 @@ describe('the role permission table (T074, T081)', () => {
       ...['git merge origin/main', 'git merge --abort', 'git status', 'git diff --name-only'],
       ...['gh pr view', 'gh pr checks'],
     ]);
+  });
+
+  it("names a subcommand in every role's gh entry (T084)", () => {
+    for (const role of ROLES)
+      for (const prefix of row(role).shell.filter((p) => p.startsWith('gh ')))
+        expect(prefix, role).toMatch(/^gh (issue|pr) [a-z]+$/);
   });
 
   it('leaves git network and pull request changes to the factory: no shell pushes, fetches or opens one (T183)', () => {
@@ -117,6 +125,12 @@ describe('the role permission table (T074, T081)', () => {
       expect(policy.denyShell).toContain(command);
     expect(policy.denyShell).toEqual(
       expect.arrayContaining(['factory resume', 'ssh-keygen -Y sign']),
+    );
+    expect(policy.denyShell).toEqual(
+      expect.arrayContaining(['gh issue lock', 'gh issue unlock', 'gh pr lock', 'gh pr unlock']),
+    );
+    expect(policy.denyShell).toEqual(
+      expect.arrayContaining(['gh alias set', 'gh alias import', 'gh config set', 'gh extension']),
     );
   });
 
@@ -175,6 +189,8 @@ describe('the role permission table (T074, T081)', () => {
 });
 
 describe('loadPolicy refuses a table it does not expect (T082)', () => {
+  const INTAKE_SHELL =
+    'shell: [gh issue view, gh issue list, gh issue comment, gh issue edit, gh issue create]';
   const swap = (from: string, to: string) => {
     expect(text).toContain(from);
     return text.replace(from, to);
@@ -229,7 +245,7 @@ describe('loadPolicy refuses a table it does not expect (T082)', () => {
     ],
     [
       'a shell naming a shell function of Claude Code (T081)',
-      swap('shell: [gh issue]', 'shell: [gh issue, grep -r]'),
+      swap(INTAKE_SHELL, 'shell: [gh issue view, grep -r]'),
       /intake: shell names grep -r, a shell function of Claude Code's own/,
     ],
     [
@@ -250,7 +266,7 @@ describe('loadPolicy refuses a table it does not expect (T082)', () => {
     ],
     [
       'a blank entry',
-      swap('shell: [gh issue]', "shell: ['gh issue', ' ']"),
+      swap(INTAKE_SHELL, "shell: ['gh issue view', ' ']"),
       /intake: shell has a blank or padded entry/,
     ],
   ])('refuses %s', (_name, table, error) => {

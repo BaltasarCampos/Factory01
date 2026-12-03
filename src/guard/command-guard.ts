@@ -9,7 +9,8 @@
 // without options but `timeout`'s duration, and git without global options but `--no-pager`, so
 // `git -C`, `-c` or `--git-dir` cannot hide a subcommand. Then the deny rules: the Owner's commands
 // in any form, `deny_shell`, a rewrite in any form, the role's `blocked` prefixes, `xargs` into git
-// or gh, an `owner:` or `state:` label added or removed or a `pause:` label removed, an option
+// or gh, an `owner:` or `state:` label added or removed or a `pause:` label removed, any `gh label`
+// but `list`, a label value with a double quote, `--edit-last` and `--delete-last`, an option
 // that writes a file or runs a program, any program's, and a path no session may read, `~` after
 // `=` or `:` as home, `/proc`, `/sys` and `/dev` among them, since they show the session's
 // environment and its gh token; gh's options that read a file only for one in the clone; `npm
@@ -229,9 +230,31 @@ function checkOwner(words: string[]) {
     refuse('owner-only', 'ssh-keygen -Y sign: only the Owner signs');
 }
 
-/** A label change the factory and the Owner make: `owner:` and `state:`, or removing `pause:`. */
+/**
+ * `gh issue comment` and `gh pr comment` under the Owner's account edit or delete the Owner's last
+ * comment on the item, which can be a signed record or the factory's own marker.
+ */
+function checkLastComment(words: string[]) {
+  if (words[0] !== 'gh') return;
+  const word = words.find((w) => /^--(edit|delete)-last(=|$)/.test(w));
+  if (word !== undefined)
+    refuse(
+      'option',
+      `the option ${word}, which edits or deletes the account's last comment, the Owner's too; post a new comment`,
+    );
+}
+
+/**
+ * A label change the factory and the Owner make: `owner:` and `state:`, or removing `pause:`.
+ * Of `gh label` only `list` runs: renaming or deleting a label changes every item that has it.
+ */
 function checkLabels(words: string[]) {
   if (words[0] !== 'gh') return;
+  if (words[1] === 'label' && words[2] !== 'list')
+    refuse(
+      'label',
+      `gh label ${words[2] ?? ''}: no session changes the labels; only gh label list`,
+    );
   const why = 'only the factory and the Owner change owner:, state: and pause: labels';
   if (words[1] === 'api' && words.some((word) => /labels/i.test(word)))
     refuse('label', `gh api on labels; ${why}`);
@@ -244,7 +267,11 @@ function checkLabels(words: string[]) {
       /^(--add-label|--remove-label|--label|-l)(?:=(.*))?$/.exec(word) ?? /^(-l)(.+)$/.exec(word);
     if (option === null) return;
     const removing = option[1] === '--remove-label';
-    for (const label of (option[2] ?? words[i + 1] ?? '').split(',').map((l) => l.trim()))
+    const value = option[2] ?? words[i + 1] ?? '';
+    // gh reads a list flag's value as CSV, so a quoted field would name a label unseen here.
+    if (value.includes('"'))
+      refuse('label', `${word}: a double quote in a label value; write the labels without quotes`);
+    for (const label of value.split(',').map((l) => l.trim()))
       if (/^(owner|state):/i.test(label) || (removing && /^pause:/i.test(label)))
         refuse('label', `${removing ? 'removing' : 'adding'} the label ${label}; ${why}`);
   });
@@ -407,6 +434,7 @@ function checkCommand(policy: Policy, role: RoleName, places: Places, command: S
   if (words[0] === 'xargs' && words.some((word) => /(^|\/)(git|gh)$/.test(word)))
     refuse('xargs', `${shown}: xargs into git or gh; run the git or gh command itself`);
   checkLabels(words);
+  checkLastComment(words);
   if ((program === 'npm' || program === 'npx') && words.some(scriptsOption))
     refuse(
       'option',
@@ -435,7 +463,10 @@ function checkCommand(policy: Policy, role: RoleName, places: Places, command: S
       );
   }
   if (!row.shell.some((prefix) => startsWith(words, prefix))) {
-    const use = USE.find(([start]) => startsWith(words, start))?.[1];
+    const early = program === 'gh' && ['issue', 'pr'].includes(sub) && words[2]?.startsWith('-');
+    const use = early
+      ? `the subcommand right after gh ${sub}, with options after it`
+      : USE.find(([start]) => startsWith(words, start))?.[1];
     refuse(
       'allowlist',
       `${shown || 'a command with no program'}: not a command the ${role} role's shell runs; ${use === undefined ? '' : `use ${use}; `}it runs ${row.shell.join(', ')}`,

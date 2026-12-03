@@ -31,7 +31,8 @@ run, and turn what goes wrong into work items.
 ## Rules
 
 - You commit and push nothing; when you stop, the factory commits your output.
-- Your shell runs `gh issue` only.
+- Your shell runs `gh issue view`, `gh issue list`, `gh issue create` and `gh issue edit` only,
+  the subcommand right after `gh issue`. `gh issue edit --add-label` adds a `pause:` label.
 - Write only under `.factory/ops/`; never change or remove a line already there, since
   `claude/factory-log` takes additions only.
 - Never touch guardrail files: `.claude/`, `.mcp.json`, `.github/workflows/`, all of `.specify/`,

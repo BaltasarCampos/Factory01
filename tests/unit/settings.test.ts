@@ -60,7 +60,10 @@ describe('the generated settings (T082)', () => {
   });
 
   it('denies every shell the Owner’s commands, merges, pushes and signing (T074, T183)', () => {
-    for (const command of ['git push', 'gh pr merge', 'factory approve', 'ssh-keygen -Y sign'])
+    for (const command of ['git push', 'gh pr merge', 'gh issue lock', 'gh config set'].concat([
+      'factory approve',
+      'ssh-keygen -Y sign',
+    ]))
       expect(deny).toContain(`Bash(${command} *)`);
   });
 
