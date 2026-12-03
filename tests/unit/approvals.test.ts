@@ -1,6 +1,6 @@
 import { chmodSync, copyFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   checkSecondCopy,
   keyOf,
@@ -35,6 +35,7 @@ import {
   type PostedComment,
 } from '../../src/approvals/verify.js';
 import { covers, type WeakFinding } from '../../src/ci/weakened.js';
+import { resumeEntries } from '../../src/pause/derive.js';
 import type { ApprovalRecord } from '../../src/model/types.js';
 import { visible } from '../../src/notify/summary.js';
 import { makeRepo } from '../helpers/git-repo.js';
@@ -536,6 +537,24 @@ describe('record verification (T033, contracts/approval-record.md steps 3–6)',
       expect(() => signatureHolds(signed, keys, { PATH: tempDir() })).toThrow(
         /cannot run ssh-keygen/,
       );
+    });
+
+    it.each([
+      ['cannot run', ''],
+      ['is killed', '#!/bin/sh\nkill -9 $$\n'],
+    ])('a resume record is never read as unverified when ssh-keygen %s (T098)', (_, script) => {
+      const resume: ApprovalRecord = { ...base, issue: 1, gate: 'resume', scope: 'line' };
+      const comments = [post(resume, owner, 0)];
+      const at = { keys, secondCopy: owner.publicKey, repo: base.repo, inboxIssue: 1 };
+      expect(resumeEntries(comments, at)).toMatchObject([{ verified: true }]);
+      const bin = tempDir('factory-fake-bin-');
+      if (script !== '') writeFileSync(join(bin, 'ssh-keygen'), script, { mode: 0o755 });
+      vi.stubEnv('PATH', bin);
+      try {
+        expect(() => resumeEntries(comments, at)).toThrow(/cannot run ssh-keygen/);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('the ledger gives only the lines of the issue asked, in their order (T030)', () => {

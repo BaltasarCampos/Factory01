@@ -9,7 +9,7 @@
 import { checkSecondCopy, type ReleaseKeys } from '../approvals/keys.js';
 import { firstUses } from '../approvals/nonces.js';
 import { extractFromComment, parse } from '../approvals/record.js';
-import { verifySignature, type PostedComment } from '../approvals/verify.js';
+import { signatureHolds, type PostedComment } from '../approvals/verify.js';
 import { STATIONS, type ApprovalRecord, type Station } from '../model/types.js';
 
 /** A `labeled` / `unlabeled` event from the inbox issue timeline. */
@@ -71,7 +71,8 @@ export interface ResumeContext {
 /**
  * Resume records among the inbox comments, oldest first. A record verifies when the key lists
  * pass the two-copy check, it names this repo and inbox issue, and its signature verifies.
- * Comments without a well-formed record are left out.
+ * Comments without a well-formed record are left out. An `ssh-keygen` that cannot run, or is
+ * killed, throws: read as unverified it would turn a lifted pause back on (T061 (137)).
  */
 export function resumeEntries(
   comments: readonly PostedComment[],
@@ -95,7 +96,7 @@ export function resumeEntries(
       keysOk &&
       record.repo === ctx.repo &&
       record.issue === ctx.inboxIssue &&
-      verifySignature(signed, ctx.keys);
+      signatureHolds(signed, ctx.keys);
     out.push({ record, verified });
   }
   return out;
