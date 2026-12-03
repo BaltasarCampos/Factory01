@@ -156,7 +156,8 @@ describe('a removed pause label (AC-076)', () => {
     const script = join(bin, 'ssh-keygen');
     writeFileSync(
       script,
-      `#!/bin/sh\ncase "$*" in *factory-approve*) kill -9 $$ ;; esac\nexec ${real} "$@"\n`,
+      // It reads the record first: killed unread, the write can fail with EPIPE before the signal.
+      `#!/bin/sh\ncase "$*" in *factory-approve*) while read -r _; do :; done; kill -9 $$ ;; esac\nexec ${real} "$@"\n`,
     );
     chmodSync(script, 0o755);
     vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH ?? ''}`);

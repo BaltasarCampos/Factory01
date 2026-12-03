@@ -540,22 +540,27 @@ describe('record verification (T033, contracts/approval-record.md steps 3–6)',
     });
 
     it.each([
-      ['cannot run', ''],
-      ['is killed', '#!/bin/sh\nkill -9 $$\n'],
-    ])('a resume record is never read as unverified when ssh-keygen %s (T098)', (_, script) => {
-      const resume: ApprovalRecord = { ...base, issue: 1, gate: 'resume', scope: 'line' };
-      const comments = [post(resume, owner, 0)];
-      const at = { keys, secondCopy: owner.publicKey, repo: base.repo, inboxIssue: 1 };
-      expect(resumeEntries(comments, at)).toMatchObject([{ verified: true }]);
-      const bin = tempDir('factory-fake-bin-');
-      if (script !== '') writeFileSync(join(bin, 'ssh-keygen'), script, { mode: 0o755 });
-      vi.stubEnv('PATH', bin);
-      try {
-        expect(() => resumeEntries(comments, at)).toThrow(/cannot run ssh-keygen/);
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    });
+      ['cannot run', '', 'spawnSync ssh-keygen ENOENT'],
+      // It reads the record first, with builtins alone, since PATH holds nothing else: killed
+      // unread, the write can fail with EPIPE before the signal.
+      ['is killed', '#!/bin/sh\nwhile read -r _; do :; done\nkill -9 $$\n', 'killed'],
+    ])(
+      'a resume record is never read as unverified when ssh-keygen %s (T098)',
+      (_, script, why) => {
+        const resume: ApprovalRecord = { ...base, issue: 1, gate: 'resume', scope: 'line' };
+        const comments = [post(resume, owner, 0)];
+        const at = { keys, secondCopy: owner.publicKey, repo: base.repo, inboxIssue: 1 };
+        expect(resumeEntries(comments, at)).toMatchObject([{ verified: true }]);
+        const bin = tempDir('factory-fake-bin-');
+        if (script !== '') writeFileSync(join(bin, 'ssh-keygen'), script, { mode: 0o755 });
+        vi.stubEnv('PATH', bin);
+        try {
+          expect(() => resumeEntries(comments, at)).toThrow(`cannot run ssh-keygen: ${why}`);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
 
     it('the ledger gives only the lines of the issue asked, in their order (T030)', () => {
       const ledger = new NonceLedger(nonceLedgerPath(tempDir()));
