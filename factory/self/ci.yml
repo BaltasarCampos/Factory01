@@ -23,7 +23,13 @@ env:
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
 jobs:
-  build-test:
+  # The test files split across two runners (T174); build-test, below, is the job the merge
+  # waits on. Lint, typecheck and the format check run on the first alone.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -39,10 +45,13 @@ jobs:
       - name: Build
         run: npm run build
       - name: Lint
+        if: matrix.shard == 1
         run: npm run lint
       - name: Typecheck
+        if: matrix.shard == 1
         run: npm run typecheck
       - name: Format check
+        if: matrix.shard == 1
         run: npx --no-install prettier --check .
       # The laptop sandbox's tests (T163) run for real: they fail, never skip, without bubblewrap,
       # or without passt, whose pasta gives the install and the app their network (slice 23b-1).
@@ -75,7 +84,22 @@ jobs:
           semgrep --version
           gitleaks version
       - name: Test
-        run: npm test
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: npm test -- --shard="$SHARD/2"
+
+  # Runs whatever the shards did, and passes only when both passed: a job that is merely skipped
+  # after a red shard can read as passed.
+  build-test:
+    needs: test
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every test shard passed
+        env:
+          RESULT: ${{ needs.test.result }}
+        run: '[ "$RESULT" = success ]'
 
   formal:
     runs-on: ubuntu-24.04

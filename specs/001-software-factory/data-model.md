@@ -28,7 +28,7 @@ per project, so it is **not** hashed against the release manifest. Instead:
 | `agents` | `cloud` \| `local` | Required before any cloud session (FR-004, AC-002) |
 | `profile` | `typescript` | Only approved profile (FR-008) |
 | `repo` | `owner/name` | Must be private (AC-003) |
-| `inbox_issue` | number | Pinned Owner inbox issue (FR-034a) |
+| `inbox_issue` | number | Pinned, locked Owner inbox issue (FR-034a) |
 | `parallel_sessions` | number, default 1 | > 1 only through `factory config set` (an Owner-signed commit on main, FR-030) |
 | `retry_limit` | number, default 3 | FR-012 |
 | `size_limit_lines` | number, default = the release's limit (400) | QG-6; may only be **lowered** below the release's limit, through `factory config set` |
@@ -490,6 +490,8 @@ raised: one file per alert, `~/.factory/alerts/<owner>/<repo>/<hash>.json` (kind
 id), written once its post succeeded; an alert is raised once by it, never by the inbox's comments.
 A comment is shown as an alert only when the posting account posted it, not through an App
 (slice 28-5c-5c-1); a session on the laptop posts with that account too.
+The inbox issue is locked, so only collaborators comment on it; a dispatcher pass that finds it
+unlocked locks it again, with one alert per unlock (slice 28-5c-5c-2b-2b).
 
 ## Security finding
 
