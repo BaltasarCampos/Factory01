@@ -1,6 +1,6 @@
 # Building Factory01
 
-You build the software factory in this repository, one slice at a time. The Owner reviews each slice report and signs every merge. These are the standing rules. A message after each reset says what is merged, what is next and which task notes to read. In `specs/001-software-factory/tasks.md`, "Owner decision" notes are authoritative and override older text in the same task.
+You build the software factory in this repository, one slice at a time. The Owner reviews each slice report and signs every merge. These are the standing rules. A message after each reset says what is merged, what is next and which task notes to read; a task's notes are its file `specs/001-software-factory/notes/<task>.md` and any dated text left on its line in `specs/001-software-factory/tasks.md`. In both, "Owner decision" notes are authoritative and override older text in the same task.
 
 ## Never
 
@@ -15,7 +15,7 @@ You build the software factory in this repository, one slice at a time. The Owne
 - Start with a re-estimate in calibrated lines: ×1.3 on your figure; double your first figure only for a new reader in the sandbox (Owner decisions 2026-11-13, 2026-11-14). When the Owner asks for the figure first, send it and wait for the answer before building.
 - The cap is where you stop and tell the Owner; a few lines over is fine if you say so. Stop and ask as soon as one commit alone passes its part of the figure (Owner decision 2026-11-15). Never pass ~600 without asking, and never 1,000.
 - Measure a slice as insertions outside `specs/` and `.specify/` from its base: `git diff --shortstat $(git merge-base origin/main HEAD) -- . ':!specs' ':!.specify'` (a new file counts once added).
-- The Owner's follow-ups from the last review go first, as their own commit. Notes for `tasks.md` go in separate notes commits. When a note replaces an earlier rule, mark the earlier one in place "(superseded by the Owner decision of <date> below)".
+- The Owner's follow-ups from the last review go first, as their own commit. Notes go in separate notes commits. Put a task's new note at the end of `specs/001-software-factory/notes/<task>.md`, as its own paragraph; head a new file `# <task> notes` and name it at the end of the task's line as ``(Notes: `notes/<task>.md`)``. Slice-table and deferred-list rows stay in `tasks.md`. When a note replaces an earlier rule, mark the earlier one in place "(superseded by the Owner decision of <date> below)"; on a task's line, "below" means its notes file.
 - Branches are `claude/slice-<name>-<word>`, from main.
 - The design is frozen until Gate A. If a slice can't be built as the design says, stop and ask; any other design question goes under "For after Gate A" in the report.
 
