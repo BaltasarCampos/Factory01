@@ -448,7 +448,12 @@ describe('the factory’s own CI shards its tests (T174)', () => {
     expect(gate).toMatchObject({ needs: 'test', if: 'always()', 'timeout-minutes': 5 });
     expect(gate.steps).toHaveLength(1);
     const [step] = gate.steps as [Step];
-    expect(step.env).toEqual({ RESULT: '${{ needs.test.result }}' });
+    // The whole step: a step-level `if` could skip it on a red shard and leave the gate green.
+    expect(step).toEqual({
+      name: 'Every test shard passed',
+      env: { RESULT: '${{ needs.test.result }}' },
+      run: '[ "$RESULT" = success ]',
+    });
     expect(script(step.run ?? '', tempDir(), { RESULT: result }).status).toBe(status);
   });
 

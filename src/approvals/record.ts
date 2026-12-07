@@ -73,14 +73,15 @@ const CODE_GATE = /^(?:red-green|coverage|size|ac-\d{3,}|ci-[a-z0-9]+(?:-[a-z0-9
 /**
  * A weakened-test waiver target (T151), `test:<path>#<title>` or `test:<path>` as `factory ci
  * weakened` names it. Path and title come from the pull request's code, so a target holding any
- * character the summary would have to clean (`Cc`, `Cf`, `Zl`, `Zp`: newlines, escapes,
- * zero-width and bidi characters) cannot be signed, nor one with edge whitespace or any space but
- * U+0020 (a non-breaking space looks like a normal one): what the Owner signs is exactly what they
- * read.
+ * character the summary would show as an escape (`Cc`, `Cf`, `Zl`, `Zp`, every default-ignorable
+ * code point and U+2800: newlines, escapes, zero-width, bidi and blank-looking characters) cannot
+ * be signed, nor one with edge whitespace or any space but U+0020 (a non-breaking space looks like
+ * a normal one): what the Owner signs is exactly what they read.
  */
 export function signableTestTarget(waives: string): boolean {
   return (
-    /^test:\S(?:.*\S)?$/u.test(waives) && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|(?! )\p{Zs}/u.test(waives)
+    /^test:\S(?:.*\S)?$/u.test(waives) &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/u.test(waives)
   );
 }
 
