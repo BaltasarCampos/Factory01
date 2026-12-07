@@ -47,11 +47,9 @@ describe('the command guard: each role runs its own commands (T084, T075)', () =
     ['intake', 'gh issue comment 12 --body x'],
     ['intake', 'gh issue edit 12 --add-label tier:2'],
     ['intake', 'gh issue create --title x --body y --label security'],
-    ['define', 'gh issue list'],
     ['define', 'gh issue view 3'],
     ['define', 'gh issue edit 3 --remove-label tier:1'],
-    ['ops', 'gh issue view 3'],
-    ['ops', 'gh issue list'],
+    ['ops', 'gh issue edit 3 --add-label pause:build'],
     ['ops', 'gh issue create --title x --body y'],
     ['define', 'gh issue create --title x --body y'],
     ['release', 'git log --oneline origin/main'],
@@ -235,11 +233,8 @@ describe("the command guard: nothing that shows a session's environment, where t
     ['intake', 'gh issue comment 1 --body-file=../x'],
     ['intake', 'gh issue comment 1 -F/etc/passwd'],
     ['reviewer', 'gh pr comment 1 -F ../other/notes.md'],
-    ['intake', 'gh issue comment 1 -wF ../x'],
-    ['intake', 'gh issue comment 1 -wF../x'],
-    ['intake', 'gh api -F body=@/etc/passwd repos/o/p/issues'],
-    ['intake', 'gh api --field=body=@../x repos/o/p/issues'],
-    ['intake', 'gh api --input /etc/passwd repos/o/p/issues'],
+    ['intake', 'gh issue comment 1 -eF ../x'],
+    ['intake', 'gh issue comment 1 -eF../x'],
     // --recover reads a file and posts what it holds, as --body-file does.
     ['intake', 'gh issue create --recover ../x'],
     ['intake', 'gh issue create --recover=/etc/passwd'],
@@ -255,6 +250,20 @@ describe("the command guard: nothing that shows a session's environment, where t
     ['builder', 'npm test 2>/dev/null'],
   ])('%s: %s is allowed', (role, command) => {
     expect(check(role, command)).toEqual({ allowed: true });
+  });
+
+  // No role runs gh api, and deny_shell refuses it first; these rules hold if one ever does.
+  const api = structuredClone(policy);
+  api.denyShell = api.denyShell.filter((command) => command !== 'gh api');
+  api.roles.intake.shell = ['gh api'];
+  it.each([
+    ['gh api -F body=@/etc/passwd repos/o/p/issues', /^read: refused: .*outside the repository/],
+    ['gh api --field=body=@../x repos/o/p/issues', /^read: refused: .*outside the repository/],
+    ['gh api --input /etc/passwd repos/o/p/issues', /^read: refused: .*outside the repository/],
+    ["gh api repos/o/r/issues/1/labels -f 'labels[]=x'", /^label: refused: gh api on labels/],
+  ])('with gh api on a list, %j is still refused', (command, expected) => {
+    const decision = checkBash(api, { role: 'intake', command, ...PLACES });
+    expect(decision.allowed ? 'allowed' : `${decision.rule}: ${decision.reason}`).toMatch(expected);
   });
 
   it("reads npm's shorthand letters as the npm the release pins does (T061)", () => {
@@ -462,30 +471,56 @@ describe('the command guard: the deny rules, and what to use instead (T084, T075
     ['define', 'gh issue create -t x -b y -l state:x', /^label: /],
     ['define', 'gh issue create -t x -b y -lSTATE:x', /^label: /],
     ['define', 'gh issue create -t x -b y --label bug,state:x', /^label: /],
-    [
-      'intake',
-      "gh api repos/o/r/issues/1/labels -f 'labels[]=x'",
-      /label: refused: gh api on labels/,
-    ],
     ['ops', 'gh issue edit 1 --add-label pause:line', /^allowed$/],
     ['ops', 'gh issue edit 1 --add-label bug', /^allowed$/],
-    ['ops', 'gh issue -R o/r edit 1 --add-label state:x', /^label: /],
-    ['ops', 'gh issue --repo o/r edit 1 --add-label=owner:x', /^label: /],
+    // A short-option cluster is read as gh reads it, so the label meets the rules (T061 (146)).
+    ['define', 'gh issue create -t x -wl state:x', /^label: refused: adding the label state:x/],
+    ['define', 'gh issue create -t x -el state:x', /^label: /],
+    ['define', 'gh issue create -t x -el=state:x', /^label: /],
     ['intake', 'gh issue list --label state:approved', /^allowed$/],
+    ['intake', 'gh issue list -R o/r -l state:approved', /^allowed$/],
+    // No option before gh's command or subcommand, where a list's prefix would not see it.
     [
       'intake',
       'gh issue -R o/r list -l state:approved',
-      /^allowlist: .*use the subcommand right after gh issue, with options after it;/,
+      /^gh-option: refused: gh issue -R: an option before the subcommand; put the subcommand right after gh issue, with options after it$/,
     ],
-    ['intake', 'gh issue -R o/r lock 1', /^allowlist: /],
-    ['coach', 'gh pr --repo o/r view 1', /^allowlist: .*right after gh pr,/],
-    ['intake', 'gh issue list -R o/r -l state:approved', /^allowed$/],
+    ['ops', 'gh issue -R o/r edit 1 --add-label state:x', /^gh-option: /],
+    ['ops', 'gh issue --repo o/r edit 1 --add-label=owner:x', /^gh-option: /],
+    ['intake', 'gh issue -R o/r lock 1', /^gh-option: /],
+    ['coach', 'gh pr --repo o/r view 1', /^gh-option: .*right after gh pr,/],
+    ['intake', 'gh -R o/r issue list', /^gh-option: .*before the command; put the command right/],
+    ['intake', 'gh --help', /^gh-option: /],
+    ['intake', 'gh', /^allowlist: /],
+    // gh's aliases, from gh 2.106.1, read as the commands they stand for.
+    ['intake', 'gh issue new --title x --body y', /^allowed$/],
+    ['intake', 'gh issue ls --label bug', /^allowed$/],
+    ['coach', 'gh pr ls --state merged', /^allowed$/],
+    ['reviewer', 'gh pr new --draft', /^deny-shell: refused: gh pr create --draft: /],
+    ['coach', 'gh pr co 7', /^allowlist: refused: gh pr checkout 7: /],
+    ['coach', 'gh co 7', /^allowlist: refused: gh pr checkout 7: /],
+    ['intake', 'gh issue new -t x -l owner:approved', /^label: /],
+    ['intake', 'gh issue nosuch 1', /^allowlist: /],
+    ['intake', 'gh issue constructor 1', /^allowlist: /],
+    // gh issue edit changes labels only (T084).
+    ['ops', 'gh issue edit 1 --add-label bug --remove-label tier:1', /^allowed$/],
+    ['ops', 'gh issue edit 1 --add-label=bug,p1', /^allowed$/],
+    [
+      'intake',
+      'gh issue edit 1 --add-assignee @copilot',
+      /^option: refused: gh issue edit --add-assignee: gh issue edit takes only --add-label and --remove-label/,
+    ],
+    ['intake', 'gh issue edit 1 --title x', /^option: /],
+    ['intake', 'gh issue edit 1 -t x', /^option: /],
+    ['intake', 'gh issue edit 1 --body-file notes.md', /^option: /],
+    ['intake', 'gh issue edit 1 --milestone v1', /^option: /],
+    ['intake', 'gh issue edit 1 --add-label bug --repo o/r', /^option: /],
+    ['define', 'gh issue edit 1 --add-label bug -- 2', /^allowed$/],
     // Every other subcommand.
     ['intake', 'gh issue delete 1 --yes', /^allowlist: /],
     ['intake', 'gh issue transfer 1 o/other', /^allowlist: /],
     ['intake', 'gh issue close 1', /^allowlist: /],
     ['intake', 'gh issue unpin 1', /^allowlist: /],
-    ['intake', 'gh issue new --title x', /^allowlist: /],
     ['define', 'gh issue comment 1 --body x', /^allowlist: /],
     ['ops', 'gh issue comment 1 --body x', /^allowlist: /],
     ['ops', 'gh issue delete 1', /^allowlist: /],
@@ -502,7 +537,8 @@ describe('the command guard: the deny rules, and what to use instead (T084, T075
     ['define', 'gh label edit owner:approved --name x', /^label: /],
     ['ops', 'gh label create x', /^label: /],
     ['ops', 'gh label clone o/other', /^label: /],
-    ['ops', 'gh label -R o/r list', /^label: /],
+    ['ops', 'gh label -R o/r list', /^gh-option: /],
+    ['ops', 'gh label ls', /^allowlist: refused: gh label list: /],
     ['ops', 'gh label list', /^allowlist: /],
     // A pause label removed, in every form, and a value gh would read as another through CSV.
     ['ops', 'gh issue edit 1 --remove-label=pause:line', /^label: refused: removing/],
@@ -565,6 +601,10 @@ describe('the command guard: the deny rules, and what to use instead (T084, T075
     'gh extension install o/ext',
     'gh extensions list',
     'gh ext exec x',
+    'gh extension ls',
+    'gh api user',
+    'gh api -X DELETE repos/o/r/issues/1/lock',
+    'gh api graphql -f query=x',
   ])('refuses %j to every role with a shell, whatever its list holds', (command) => {
     const roles = ROLES.filter((role) => policy.roles[role].shell.length > 0);
     // A list widened to all of gh still meets the deny rule.
@@ -596,8 +636,36 @@ describe('the command guard: the deny rules, and what to use instead (T084, T075
   });
 
   it.each([
+    ['intake', 'gh issue view 1 -c -q env'],
+    ['intake', 'gh issue view 1 --comments --jq env'],
+  ])(
+    'reads an option after one that takes no value as an option, as the %s: %j',
+    (role, command) => {
+      expect(refusal(role, command)).toMatch(/^option: .*gh reads as --jq.*such as --body=-quick/);
+    },
+  );
+
+  it.each([
+    ['intake', 'gh issue view 1 --web'],
+    ['intake', 'gh issue view 1 -w'],
+    ['intake', 'gh issue view 1 --web=false'],
+    ['coach', 'gh pr view 7 -cw'],
+    ['reviewer', 'gh pr comment 7 -wb x'],
+    ['intake', 'gh issue comment 1 -bwhat'],
+    ['intake', 'gh issue create -t x -b y -w'],
+  ])('refuses gh’s browser to the %s: %j', (role, command) => {
+    expect(refusal(role, command)).toMatch(/^option: .*gh reads as --web and opens a browser/);
+  });
+
+  it.each([
     ['intake', 'gh issue comment 1 -b question'],
     ['intake', 'gh issue list --search "is:open -label:question"'],
+    // A value word is the option's, whatever it starts with (T061 (147)).
+    ['intake', 'gh issue comment 1 -b "-quick fix"'],
+    ['intake', 'gh issue comment 1 --body "-quick fix"'],
+    ['intake', 'gh issue comment 1 --body=-quick'],
+    ['intake', 'gh issue comment 1 -b -w'],
+    ['intake', 'gh issue create -t -web -b x'],
   ])('allows %s: %j', (role, command) => {
     expect(refusal(role, command)).toBe('allowed');
   });

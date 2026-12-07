@@ -7,11 +7,15 @@
 // only to `/dev/null` and descriptor copies such as `2>&1`. Programs by name, never by path. The
 // wrappers it sees through, `env`, `command`, `builtin`, `nohup`, `nice` and `timeout`, only
 // without options but `timeout`'s duration, and git without global options but `--no-pager`, so
-// `git -C`, `-c` or `--git-dir` cannot hide a subcommand. Then the deny rules: the Owner's commands
-// in any form, `deny_shell`, a rewrite in any form, the role's `blocked` prefixes, `xargs` into git
+// `git -C`, `-c` or `--git-dir` cannot hide a subcommand; gh with no option before its command
+// and subcommand, its aliases read as the commands they stand for, and its options read as gh
+// reads them, so a value is never taken for an option nor an option for a value. Then the deny
+// rules: the Owner's commands in any form, `deny_shell`, a rewrite in any form, the role's
+// `blocked` prefixes, `xargs` into git
 // or gh, an `owner:` or `state:` label added or removed or a `pause:` label removed, any `gh label`
 // but `list`, a label value with a double quote or a non-ASCII character, `--edit-last` and
-// `--delete-last`, gh's `--jq` and `-q`, an option
+// `--delete-last`, gh's `--jq`, `-q`, `--web` and `-w`, `gh issue edit` with any option but
+// `--add-label` and `--remove-label`, an option
 // that writes a file or runs a program, any program's, and a path no session may read, `~` after
 // `=` or `:` as home, `/proc`, `/sys` and `/dev` among them, since they show the session's
 // environment and its gh token; gh's options that read a file only for one in the clone; `npm
@@ -35,6 +39,7 @@ export type CommandRule =
   | 'path'
   | 'wrapper'
   | 'git-option'
+  | 'gh-option'
   | 'deny-shell'
   | 'blocked'
   | 'empty'
@@ -56,6 +61,38 @@ export const WRAPPERS = ['env', 'command', 'builtin', 'nohup', 'nice', 'timeout'
 const FOLDERS = new Set(['cd', 'pushd', 'popd']);
 const GIT_KEPT = new Set(['--no-pager', '-P']);
 const NAME_VALUE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+/**
+ * gh's aliases in gh 2.106.1, GitHub's own package, each checked against its target's help: the
+ * commands' own, and `co`, which gh's default alias config gives as `pr checkout`. An alias this
+ * table lacks matches no role's list, so it is refused anyway.
+ */
+const GH_ALIASES: Record<string, string[]> = {
+  co: ['pr', 'checkout'],
+  ext: ['extension'],
+  extensions: ['extension'],
+};
+const GH_SUBCOMMAND_ALIASES: Record<string, Record<string, string>> = {
+  issue: { new: 'create', ls: 'list' },
+  pr: { new: 'create', ls: 'list', co: 'checkout' },
+  label: { ls: 'list' },
+  alias: { ls: 'list' },
+  extension: { ls: 'list' },
+};
+/** gh's commands that take no subcommand, so an option may follow them. */
+const GH_LEAVES = new Set(['api', 'browse', 'status', 'completion']);
+/**
+ * gh's short options that take a value, in the commands a role's list holds: a value is attached,
+ * after an optional `=`, or the next word, whatever it starts with, as gh's flag parser reads it.
+ * Any other letter is read as taking none, so the word after it is checked as an option.
+ */
+const GH_SHORT_VALUES = 'AaBbFHLlmRSsTtq';
+/** gh's long options that take a value as the next word, in the same commands; as above. */
+const GH_LONG_VALUES = new Set(
+  ['add-label', 'remove-label', 'label', 'body', 'body-file', 'title', 'repo', 'search', 'state']
+    .concat(['limit', 'json', 'jq', 'template', 'assignee', 'author', 'milestone', 'base', 'head'])
+    .concat(['recover', 'add-assignee', 'remove-assignee', 'app', 'mention'])
+    .map((name) => `--${name}`),
+);
 /** The `deny_shell` entries the factory runs for a session; the others are the Owner's alone. */
 const FACTORY_RUNS = new Set(['git push', 'gh pr create', 'gh pr ready']);
 const DURATION = /^\d+(?:\.\d+)?[smhd]?$/;
@@ -212,6 +249,70 @@ function gitWords(words: string[]): string[] {
   return ['git', ...rest];
 }
 
+/** An option gh reads, by the word it is in: `-l`, `--label`, with its value when it takes one. */
+interface GhOption {
+  at: number;
+  name: string;
+  value?: string;
+}
+
+/** gh's options as its flag parser reads them, past the command's words; `--` ends them. */
+function ghOptions(words: readonly string[]): GhOption[] {
+  const options: GhOption[] = [];
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i] ?? '';
+    if (word === '--') break;
+    if (word.startsWith('--')) {
+      const eq = word.indexOf('=');
+      const name = eq < 0 ? word : word.slice(0, eq);
+      if (eq >= 0) options.push({ at: i, name, value: word.slice(eq + 1) });
+      else if (GH_LONG_VALUES.has(name)) options.push({ at: i, name, value: words[++i] ?? '' });
+      else options.push({ at: i, name });
+      continue;
+    }
+    if (!word.startsWith('-') || word === '-') continue;
+    const at = i;
+    for (let j = 1; j < word.length; j++) {
+      const letter = word[j] ?? '';
+      if (!GH_SHORT_VALUES.includes(letter)) {
+        options.push({ at, name: `-${letter}` });
+        continue;
+      }
+      const attached = word.slice(j + 1).replace(/^=/, '');
+      const value = j + 1 < word.length ? attached : (words[++i] ?? '');
+      options.push({ at, name: `-${letter}`, value });
+      break;
+    }
+  }
+  return options;
+}
+
+/**
+ * gh's words with its aliases read as the commands they stand for, refusing an option before the
+ * command or its subcommand, where gh would read it but a role's list, by prefix, would not.
+ */
+function ghWords(words: string[]): string[] {
+  const early = (word: string, after: string) =>
+    refuse(
+      'gh-option',
+      `${['gh', after, word].filter(Boolean).join(' ')}: an option before the ${after === '' ? 'command' : 'subcommand'}; put the ${after === '' ? 'command' : 'subcommand'} right after gh${after === '' ? '' : ` ${after}`}, with options after it`,
+    );
+  if (words.length === 1) return words;
+  const [, top = '', ...rest] = words;
+  if (top.startsWith('-')) early(top, '');
+  const read = ['gh', ...(Object.hasOwn(GH_ALIASES, top) ? (GH_ALIASES[top] ?? []) : [top])];
+  const all = [...read, ...rest];
+  const group = all[1] ?? '';
+  if (all.length === 2 || GH_LEAVES.has(group)) return all;
+  const sub = all[2] ?? '';
+  if (sub.startsWith('-')) early(sub, group);
+  const aliases = Object.hasOwn(GH_SUBCOMMAND_ALIASES, group)
+    ? GH_SUBCOMMAND_ALIASES[group]
+    : undefined;
+  if (aliases !== undefined && Object.hasOwn(aliases, sub)) all[2] = aliases[sub] ?? sub;
+  return all;
+}
+
 /** Where the session runs: the hook input's `cwd`, its clone and the home folder `~` stands for. */
 interface Places {
   cwd: string;
@@ -249,13 +350,44 @@ function checkLastComment(words: string[]) {
  * gh's `--jq`, `-q` and a `q` in any cluster of short options: its jq reads the process's
  * environment, the session's token included, which a comment could then post.
  */
-function checkJq(words: string[]) {
-  if (words[0] !== 'gh') return;
-  const word = words.find((w) => /^--jq(=|$)/.test(w) || cluster(w).includes('q'));
+function checkJq(words: readonly string[], options: readonly GhOption[]) {
+  const word = optionWord(words, options, (o) => o.name === '--jq', 'q');
   if (word !== undefined)
     refuse(
       'option',
-      `the option ${word}, which gh reads as --jq, whose filter can print the token in the environment; read the JSON output as it is, and if the q belongs to a short option's value, give the value as a word of its own`,
+      `the option ${word}, which gh reads as --jq, whose filter can print the token in the environment; read the JSON output as it is, and if the q belongs to a short option's value, give the value as a word of its own, or after the long option's =, such as --body=-quick`,
+    );
+}
+
+/** gh's `--web` and `-w`, which open a browser at the item, outside the session's sandbox. */
+function checkWeb(words: readonly string[], options: readonly GhOption[]) {
+  const word = optionWord(words, options, (o) => o.name === '--web', 'w');
+  if (word !== undefined)
+    refuse(
+      'option',
+      `the option ${word}, which gh reads as --web and opens a browser; leave it out, and if the w belongs to a short option's value, give the value as a word of its own, or after the long option's =`,
+    );
+}
+
+/** The word of an option `long` picks, or of any short-option cluster holding `letter`. */
+function optionWord(
+  words: readonly string[],
+  options: readonly GhOption[],
+  long: (option: GhOption) => boolean,
+  letter: string,
+): string | undefined {
+  const found = options.find((o) => long(o) || cluster(words[o.at] ?? '').includes(letter));
+  return found === undefined ? undefined : words[found.at];
+}
+
+/** `gh issue edit` changes labels only: a title, body, assignee or milestone is not a session's. */
+function checkIssueEdit(words: readonly string[], options: readonly GhOption[]) {
+  if (words[1] !== 'issue' || words[2] !== 'edit') return;
+  const other = options.find((o) => o.name !== '--add-label' && o.name !== '--remove-label');
+  if (other !== undefined)
+    refuse(
+      'option',
+      `gh issue edit ${words[other.at] ?? ''}: gh issue edit takes only --add-label and --remove-label; leave the option out`,
     );
 }
 
@@ -263,8 +395,7 @@ function checkJq(words: string[]) {
  * A label change the factory and the Owner make: `owner:` and `state:`, or removing `pause:`.
  * Of `gh label` only `list` runs: renaming or deleting a label changes every item that has it.
  */
-function checkLabels(words: string[]) {
-  if (words[0] !== 'gh') return;
+function checkLabels(words: readonly string[], options: readonly GhOption[]) {
   if (words[1] === 'label' && words[2] !== 'list')
     refuse(
       'label',
@@ -273,16 +404,13 @@ function checkLabels(words: string[]) {
   const why = 'only the factory and the Owner change owner:, state: and pause: labels';
   if (words[1] === 'api' && words.some((word) => /labels/i.test(word)))
     refuse('label', `gh api on labels; ${why}`);
-  // Only `list` filters by label; options before the subcommand, `-R <repo>` too, are skipped.
-  let at = 2;
-  while (words[at]?.startsWith('-')) at += words[at] === '-R' || words[at] === '--repo' ? 2 : 1;
-  if (words[at] === 'list') return;
-  words.forEach((word, i) => {
-    const option =
-      /^(--add-label|--remove-label|--label|-l)(?:=(.*))?$/.exec(word) ?? /^(-l)(.+)$/.exec(word);
-    if (option === null) return;
-    const removing = option[1] === '--remove-label';
-    const value = option[2] ?? words[i + 1] ?? '';
+  // Only `list` filters by label; no option comes before the subcommand (ghWords).
+  if (words[2] === 'list') return;
+  for (const option of options) {
+    if (!['--add-label', '--remove-label', '--label', '-l'].includes(option.name)) continue;
+    const word = words[option.at] ?? '';
+    const removing = option.name === '--remove-label';
+    const value = option.value ?? '';
     // gh reads a list flag's value as CSV, so a quoted field would name a label unseen here.
     if (value.includes('"'))
       refuse('label', `${word}: a double quote in a label value; write the labels without quotes`);
@@ -292,7 +420,7 @@ function checkLabels(words: string[]) {
     for (const label of value.split(',').map((l) => l.trim()))
       if (/^(owner|state):/i.test(label) || (removing && /^pause:/i.test(label)))
         refuse('label', `${removing ? 'removing' : 'adding'} the label ${label}; ${why}`);
-  });
+  }
 }
 
 /** Options that write a file or run a program, for every program. */
@@ -418,6 +546,7 @@ function checkCommand(policy: Policy, role: RoleName, places: Places, command: S
   if (program.includes('/'))
     refuse('path', `the program ${program} by its path; run it by its name`);
   if (program === 'git') words = gitWords(words);
+  if (program === 'gh') words = ghWords(words);
   const shown = words.join(' ');
   checkOwner(words);
   for (const prefix of policy.denyShell)
@@ -451,9 +580,14 @@ function checkCommand(policy: Policy, role: RoleName, places: Places, command: S
       );
   if (words[0] === 'xargs' && words.some((word) => /(^|\/)(git|gh)$/.test(word)))
     refuse('xargs', `${shown}: xargs into git or gh; run the git or gh command itself`);
-  checkLabels(words);
-  checkLastComment(words);
-  checkJq(words);
+  if (program === 'gh') {
+    const options = ghOptions(words);
+    checkLabels(words, options);
+    checkLastComment(words);
+    checkJq(words, options);
+    checkWeb(words, options);
+    checkIssueEdit(words, options);
+  }
   if ((program === 'npm' || program === 'npx') && words.some(scriptsOption))
     refuse(
       'option',
@@ -482,10 +616,7 @@ function checkCommand(policy: Policy, role: RoleName, places: Places, command: S
       );
   }
   if (!row.shell.some((prefix) => startsWith(words, prefix))) {
-    const early = program === 'gh' && ['issue', 'pr'].includes(sub) && words[2]?.startsWith('-');
-    const use = early
-      ? `the subcommand right after gh ${sub}, with options after it`
-      : USE.find(([start]) => startsWith(words, start))?.[1];
+    const use = USE.find(([start]) => startsWith(words, start))?.[1];
     refuse(
       'allowlist',
       `${shown || 'a command with no program'}: not a command the ${role} role's shell runs; ${use === undefined ? '' : `use ${use}; `}it runs ${row.shell.join(', ')}`,

@@ -62,7 +62,8 @@ describe('the role permission table (T074, T081)', () => {
   it('gives each role with a shell only its prefixes, and a role without Bash none', () => {
     const issue = (...names: string[]) => names.map((name) => `gh issue ${name}`);
     expect(row('intake').shell).toEqual(issue('view', 'list', 'comment', 'edit', 'create'));
-    expect(row('ops').shell).toEqual(issue('view', 'list', 'create', 'edit'));
+    // No job step of theirs lists or views an issue (T084).
+    expect(row('ops').shell).toEqual(issue('create', 'edit'));
     for (const role of ['spec', 'planner'] as const) expect(row(role).shell, role).toEqual([]);
     // Builder's and Define's git and npm as explicit subcommands (T084).
     const git = ['git status', 'git diff', 'git log', 'git show', 'git add', 'git commit'];
@@ -71,7 +72,7 @@ describe('the role permission table (T074, T081)', () => {
       [...npm, ...git, 'git restore', 'git rm', 'git mv'].concat([
         'git ls-files',
         'git grep',
-        ...issue('create', 'list', 'view', 'edit'),
+        ...issue('create', 'view', 'edit'),
       ]),
     );
     expect(row('builder').shell).toEqual(
@@ -132,7 +133,7 @@ describe('the role permission table (T074, T081)', () => {
     expect(policy.denyShell).toEqual(
       expect.arrayContaining(['gh alias set', 'gh alias import', 'gh config set', 'gh extension']),
     );
-    expect(policy.denyShell).toEqual(expect.arrayContaining(['gh auth']));
+    expect(policy.denyShell).toEqual(expect.arrayContaining(['gh auth', 'gh api']));
   });
 
   it('denies every role the guardrail paths, and only Define may write the brief', () => {
