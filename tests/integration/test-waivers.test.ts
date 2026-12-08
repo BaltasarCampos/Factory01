@@ -440,7 +440,8 @@ describe('test: waivers (T151, AC-061)', () => {
       ...{ repo: REPO, issue: ITEM, tier: 2, branch: BRANCH, gate: 'waiver', waives },
       ...{ head: 'e'.repeat(40), timestamp: '2026-10-01T12:00:00Z', nonce: newNonce() },
     };
-    // Unsigned: a signature over another record; revoked: the release revokes its key.
+    // Unsigned: a signature over another record; revoked: the release revokes its key. A revoked
+    // key's record raises no alert yet: T061 (132), after Gate A, makes it alert.
     const signature =
       how === 'revoked'
         ? sign(record, old.privateKey, { stdinIsTTY: true })
