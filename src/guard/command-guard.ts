@@ -469,14 +469,26 @@ function optionWord(
   return found === undefined ? undefined : words[found.at];
 }
 
-/** `gh issue edit` changes labels only: a title, body, assignee or milestone is not a session's. */
-function checkIssueEdit(words: readonly string[], options: readonly GhOption[]) {
-  if (words[1] !== 'issue' || words[2] !== 'edit') return;
-  const other = options.find((o) => o.name !== '--add-label' && o.name !== '--remove-label');
+/**
+ * The only options of `gh issue edit` and `gh issue create`. Edit changes labels only: a title,
+ * body, assignee or milestone is not a session's. Create takes a title, body and labels: its
+ * `--recover` fills labels, assignees, milestones and projects from a file a session can write,
+ * past the label rule, and `--assignee @copilot` assigns an agent working outside the factory.
+ */
+const ISSUE_ONLY: Readonly<Record<string, readonly string[]>> = {
+  edit: ['--add-label', '--remove-label'],
+  create: ['-t/--title', '-b/--body', '-F/--body-file', '-l/--label'],
+};
+
+function checkIssueOptions(words: readonly string[], options: readonly GhOption[]) {
+  const sub = words[2] ?? '';
+  const only = words[1] === 'issue' && Object.hasOwn(ISSUE_ONLY, sub) ? ISSUE_ONLY[sub] : undefined;
+  if (only === undefined) return;
+  const other = options.find((o) => !only.some((spelled) => spelled.split('/').includes(o.name)));
   if (other !== undefined)
     refuse(
       'option',
-      `gh issue edit ${words[other.at] ?? ''}: gh issue edit takes only --add-label and --remove-label; leave the option out`,
+      `gh issue ${sub} ${words[other.at] ?? ''}: gh issue ${sub} takes only ${only.slice(0, -1).join(', ')} and ${only.at(-1) ?? ''}; leave the option out`,
     );
 }
 
@@ -566,8 +578,8 @@ function checkReads(policy: Policy, { cwd, home }: Places, words: string[]) {
 }
 
 /**
- * gh's options that read a file whose text it posts: `--body-file`, `-F` and `--recover` on issue
- * and pr commands, read as gh reads them, and `--input` and a `-F`/`--field` value `<key>=@<path>`
+ * gh's options that read a file whose text it posts: `--body-file` and `-F` on issue and pr
+ * commands (`--recover` is refused with every other option of `gh issue create`), read as gh reads them, and `--input` and a `-F`/`--field` value `<key>=@<path>`
  * on gh api. The file must be in the clone, by its named and its real path, so no comment carries
  * a file from elsewhere (T061). `--attach`, on any gh command, is refused: gh uploads the file it
  * names, and the factory posts text only.
@@ -598,7 +610,7 @@ function checkGhFiles(
       );
   if (words[1] !== 'api') {
     for (const { at, name, value } of options) {
-      if (['-F', '--body-file', '--recover'].includes(name)) reads(words[at] ?? '', value);
+      if (['-F', '--body-file'].includes(name)) reads(words[at] ?? '', value);
     }
     return;
   }
@@ -694,7 +706,7 @@ function checkCommand(policy: Policy, role: RoleName, places: Places, command: S
     checkJq(words, options);
     checkWeb(words, options);
     checkEditor(words, options);
-    checkIssueEdit(words, options);
+    checkIssueOptions(words, options);
   }
   if ((program === 'npm' || program === 'npx') && words.some(scriptsOption))
     refuse(
