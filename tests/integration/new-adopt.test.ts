@@ -275,6 +275,22 @@ describe('install refusals (AC-003)', { timeout: 30_000 }, () => {
   });
 });
 
+describe('install: the inbox lock (T030)', { timeout: 60_000 }, () => {
+  it('stops the install, writing no .factory/config, when the inbox cannot be locked (T061 (151))', async () => {
+    const { work, factoryRoot } = await setup();
+    const state = readState();
+    const project = state.repos[PROJECT];
+    if (project === undefined) throw new Error('no project');
+    project.lockFailure = 'HTTP 403: Resource not accessible';
+    seedState(state);
+
+    await expect(install(work, factoryRoot)).rejects.toThrow(/Resource not accessible/);
+
+    expect(existsSync(join(work, '.factory/config'))).toBe(false);
+    expect(readState().repos[PROJECT]?.issues.map((i) => i.locked)).toEqual([false]);
+  });
+});
+
 describe('guardrail manifest (AC-003)', { timeout: 30_000 }, () => {
   it('AC-003: hashes only the guarded paths, all of .specify/ included, never .factory/config, CLAUDE.md, the brief or product code', () => {
     const root = tempDir('factory-manifest-');
