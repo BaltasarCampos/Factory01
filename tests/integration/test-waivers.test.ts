@@ -14,7 +14,7 @@ import { runCli } from '../../src/cli/commands.js';
 import type { ApprovalRecord } from '../../src/model/types.js';
 import { failWorkflows, readState, seedState } from '../helpers/fake-gh.js';
 import { makeRepo, mergeBrief, signedReleaseTag, type TestRepo } from '../helpers/git-repo.js';
-import { makeKeys, tempDir, writeKeyFiles, type TestKeys } from '../helpers/keys.js';
+import { makeKeys, makeOtherKeys, tempDir, writeKeyFiles, type TestKeys } from '../helpers/keys.js';
 
 vi.setConfig({ testTimeout: 240_000, hookTimeout: 60_000 });
 
@@ -56,6 +56,8 @@ const ITEM_CALC = calcTests([
 ]);
 
 let owner: TestKeys;
+/** A key the release lists and revokes. */
+let old: TestKeys;
 let project: TestRepo;
 let factory: TestRepo;
 let home: string;
@@ -64,8 +66,12 @@ let first: string;
 
 beforeAll(() => {
   owner = makeKeys();
+  old = makeOtherKeys();
   factory = makeRepo({
-    files: { allowed_signers: `${owner.allowedSignersLine}\n`, revoked_keys: '' },
+    files: {
+      allowed_signers: `${old.allowedSignersLine}\n${owner.allowedSignersLine}\n`,
+      revoked_keys: `${old.publicKey}\n`,
+    },
   });
   signedReleaseTag(factory, owner);
   const config = `factory_release: v1.0.0@${factory.revParse('HEAD')}\nrepo: ${REPO}\ninbox_issue: 1\nagents: local\n`;
@@ -421,6 +427,68 @@ describe('test: waivers (T151, AC-061)', () => {
     expect(inbox()).toHaveLength(alerts);
     expect(inbox().at(-1)).toContain('urgency=urgent kind=tampering');
     expect(inbox().at(-1)).toContain('the branch was rewritten');
+  });
+
+  it.each<[string, 'unsigned' | 'revoked']>([
+    ['an unsigned record', 'unsigned'],
+    ["a revoked key's record, the newest the laptop recorded", 'revoked'],
+  ])('T178: a whole view passes over %s at a rewritten head, and signs', async (_, how) => {
+    const head = project.revParse(`origin/${BRANCH}`);
+    const waives = 'test:tests/calc.test.ts#adds';
+    seed(head, { waives, head: project.revParse(`${head}~1`) });
+    const record: ApprovalRecord = {
+      ...{ repo: REPO, issue: ITEM, tier: 2, branch: BRANCH, gate: 'waiver', waives },
+      ...{ head: 'e'.repeat(40), timestamp: '2026-10-01T12:00:00Z', nonce: newNonce() },
+    };
+    // Unsigned: a signature over another record; revoked: the release revokes its key. A revoked
+    // key's record raises no alert yet: T061 (132), after Gate A, makes it alert.
+    const signature =
+      how === 'revoked'
+        ? sign(record, old.privateKey, { stdinIsTTY: true })
+        : sign({ ...record, head }, owner.privateKey, { stdinIsTTY: true });
+    const state = readState();
+    state.repos[REPO]?.issues
+      .find((i) => i.number === ITEM)
+      ?.comments.push({
+        id: 950,
+        author: 'owner',
+        body: renderComment(record, signature),
+        createdAt: AT,
+      });
+    seedState(state, process.env.FAKE_GH_STATE);
+    if (how === 'revoked')
+      new NonceLedger(nonceLedgerPath(home)).claim(record.nonce, `${REPO}#${String(ITEM)}/950`);
+    else rmSync(nonceLedgerPath(home));
+
+    const r = await approve(waives);
+
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("showing the item's whole change from its merge base:");
+    expect(inbox()).toEqual([]);
+    expect(posted().head).toBe(head);
+  });
+
+  it('T178: a whole view refuses a waived head the clone has that is not an ancestor', async () => {
+    const head = project.revParse(`origin/${BRANCH}`);
+    const waives = 'test:tests/calc.test.ts#adds';
+    // A commit beside the branch, in the clone, from the same parent.
+    const aside = project
+      .git(['commit-tree', `${head}^{tree}`, '-p', `${head}~1`, '-m', 'aside'])
+      .trim();
+    seed(head, { waives, head: aside }, { waives, head: project.revParse(`${head}~1`) });
+    rmSync(nonceLedgerPath(home));
+    const before = item()?.comments.length;
+
+    const r = await approve(waives);
+
+    expect(r.code).toBe(1);
+    expect(r.stdout).not.toContain('whole change');
+    expect(r.stderr).toContain(
+      `the head ${aside.slice(0, 12)} that ${waives} was waived at is not in the history of the PR head ${head.slice(0, 12)}: the branch was rewritten; nothing was signed`,
+    );
+    expect(item()?.comments).toHaveLength(before ?? 0);
+    expect(inbox()).toHaveLength(1);
+    expect(inbox()[0]).toContain('urgency=urgent kind=tampering');
   });
 
   it("a whole view checks no other target's record", async () => {

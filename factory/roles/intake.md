@@ -36,7 +36,8 @@ issue. You write no files and make no commits.
 ## Rules
 
 - Your shell runs `gh issue view`, `gh issue list`, `gh issue comment`, `gh issue edit` and
-  `gh issue create` only, the subcommand right after `gh issue`.
+  `gh issue create` only, the subcommand right after `gh issue`; `gh issue edit` takes only
+  `--add-label` and `--remove-label`.
 - Never touch guardrail files: `.claude/`, `.mcp.json`, `.github/workflows/`, all of `.specify/`,
   `.factory/config`, `.factory/brief.md`, `.factory/lockfile-policy`, and any `.gitattributes`,
   `.gitmodules`, `CLAUDE.md` or `CLAUDE.local.md`.

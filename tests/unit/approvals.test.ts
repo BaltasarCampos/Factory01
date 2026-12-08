@@ -342,6 +342,11 @@ describe('approval record canonical form (AC-070)', () => {
       ['a trailing space', 'test:tests/a.test.ts#title '],
       ['a non-breaking space', 'test:tests/a.test.ts#no\u00A0break'],
       ['an em space', 'test:tests/a\u2003b.test.ts'],
+      // Shown only as escapes, so the Owner would sign a name they never saw (T061 (145)).
+      ['a combining grapheme joiner', 'test:tests/a.test.ts#lo\u034Fgin'],
+      ['a variation selector', 'test:tests/a.test.ts#ok\uFE0F'],
+      ['a Hangul filler', 'test:tests/a\u3164.test.ts'],
+      ['a Braille blank', 'test:tests/a.test.ts#\u2800title'],
       ['no path', 'test:'],
     ])(
       'rejects a test: target with %s, which the summary could not show as signed',

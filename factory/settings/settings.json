@@ -85,6 +85,7 @@
       "Bash(gh extensions *)",
       "Bash(gh ext *)",
       "Bash(gh auth *)",
+      "Bash(gh api *)",
       "Bash(factory approve *)",
       "Bash(factory merge *)",
       "Bash(factory deploy *)",

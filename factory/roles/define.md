@@ -39,9 +39,9 @@ the line until the Owner merges your pull request and approves each seed issue.
   request from it to `main`. Never merge it: the Owner does.
 - Never rewrite a branch: never `git rebase`, `git reset` or `--amend`, and never a forced push
   (`--force`, `-f`, `--force-with-lease`, or a `+` before the branch name).
-- Of `gh`, your shell runs `gh issue create`, `gh issue list`, `gh issue view` and
-  `gh issue edit` only, the subcommand right after `gh issue`; fix a seed's labels with
-  `gh issue edit`.
+- Of `gh`, your shell runs `gh issue create`, `gh issue view` and `gh issue edit` only, the
+  subcommand right after `gh issue`; fix a seed's labels with `gh issue edit`, which takes only
+  `--add-label` and `--remove-label`.
 - Stay in the TypeScript profile. Add no dependency the profile does not already list.
 - Never touch guardrail files: `.claude/`, `.mcp.json`, `.github/workflows/`, all of `.specify/`,
   `.factory/config`, `.factory/lockfile-policy`, and any `.gitattributes`, `.gitmodules`,

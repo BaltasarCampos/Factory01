@@ -44,7 +44,6 @@ roles:
       - git ls-files
       - git grep
       - gh issue create
-      - gh issue list
       - gh issue view
       - gh issue edit
     blocked: [git rebase, git reset, git commit --amend]
@@ -162,7 +161,7 @@ roles:
   ops:
     tools: [Read, Grep, Glob, Bash, Write]
     write: ['.factory/ops/**']
-    shell: [gh issue view, gh issue list, gh issue create, gh issue edit]
+    shell: [gh issue create, gh issue edit]
     blocked: []
     network: [api.github.com]
     branch: claude/factory-log
@@ -238,6 +237,9 @@ deny_shell:
   - gh ext
   # gh auth prints the token the session runs with (T084).
   - gh auth
+  # gh api reaches every endpoint, so no list can narrow it; the guard's own gh api rules stay for
+  # the day a role needs it again (T084).
+  - gh api
   - factory approve
   - factory merge
   - factory deploy
