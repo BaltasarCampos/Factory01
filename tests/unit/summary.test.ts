@@ -220,7 +220,9 @@ Not part of it.
     const hidden = '## Risks\n\n<!-- All data is lost. -->\n';
     expect(risks(hidden)).toEqual({
       ok: false,
-      missing: [`Known risks: tier 3 needs a Risks section in spec.md; ${note('1 line')}`],
+      missing: [
+        `Known risks: tier 3 needs its risks written in spec.md's Risks section, which holds only HTML comments or placeholders; ${note('1 line')}`,
+      ],
     });
     const lower = risks(hidden, 2);
     expect(lower.ok && part(lower.text, 'Known risks')).toEqual([
@@ -230,6 +232,51 @@ Not part of it.
     ]);
     const labelled = risks('**Risks**: [none]\n');
     expect(labelled).toMatchObject({ missing: [expect.stringContaining(note('1 line'))] });
+  });
+
+  it('AC-092: reads every risk spec.md holds, however its Risks section is written (T061 (152))', () => {
+    const risks = (body: string, tier: 2 | 3 = 2) =>
+      buildSummary(facts({ tier, files: { spec: `${SPEC}\n${body}`, events: EVENTS } }));
+    const quotes = (body: string) => {
+      const r = risks(body);
+      return r.ok ? part(r.text, 'Known risks').filter((l) => !/^(Tier|quoted)/.test(l)) : r;
+    };
+    expect(quotes('**Risks**: A leak.\r\n')).toEqual(['> A leak.']);
+    expect(quotes('**Risks**: A leak.\u2028Data loss.\n')).toEqual([
+      '> A leak.\\u{2028}Data loss.',
+    ]);
+    expect(quotes('**Risks**:\n- A leak.\n\n- Lockout.\n**Owner**: me\n')).toEqual([
+      '> A leak.',
+      '> Lockout.',
+    ]);
+    expect(quotes('## Risks\n\n```\n# not a heading\n```\n- After the fence.\n')).toEqual([
+      '> ```',
+      '> # not a heading',
+      '> ```',
+      '> After the fence.',
+    ]);
+    expect(quotes('## Risks\n\n- One.\n\n## Other\n\nx\n\n## Risks\n\n- Two.\n')).toEqual([
+      '> One.',
+      '> Two.',
+      'spec.md has 2 Risks sections: all are read here',
+    ]);
+    expect(quotes('## Risks\n\n- One.\n\n### Risks\n\n- Two.\n')).toEqual([
+      '> One.',
+      '> ### Risks',
+      '> Two.',
+    ]);
+    expect(risks('## Risks\n\n- [risk one]\n', 3)).toMatchObject({
+      missing: [
+        expect.stringContaining(
+          "tier 3 needs its risks written in spec.md's Risks section, which holds only HTML comments or placeholders; 1 line",
+        ),
+      ],
+    });
+    expect(risks('## Risks\n\n', 3)).toMatchObject({
+      missing: [
+        "Known risks: tier 3 needs its risks written in spec.md's Risks section, which holds nothing",
+      ],
+    });
   });
 
   it('AC-092: a re-approval shows the spec.md diff from the last approved blob', () => {
@@ -822,6 +869,12 @@ describe('merge summary of a work item (T068, AC-094)', () => {
     expect(part(text(merge()), PART_TITLES.risks)).toContain(
       'Open findings: none in reports/verify.md or reports/security.md',
     );
+    // A placeholder it leaves out is counted, as the Risks part counts its own (T061 (152)).
+    const held = SECURITY.replace('- gitleaks: none', '- [gitleaks output]\n- [npm audit]');
+    expect(part(text(merge({}, { security: held })), PART_TITLES.results)).toContain(
+      '2 lines of its Scans and Findings left out here, for placeholders: read reports/security.md',
+    );
+    expect(part(text(merge()), PART_TITLES.results).join('\n')).not.toContain('left out');
   });
 
   it('T179: at tier 2–3 no security report refuses; a stale report names both commits; a current one where it was written', () => {

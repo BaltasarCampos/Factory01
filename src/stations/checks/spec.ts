@@ -70,6 +70,55 @@ export function sectionAt(lines: readonly string[], name: string): Section | und
   return undefined;
 }
 
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+/**
+ * Every section of that name, read so that nothing in it goes unread: a labelled line whatever
+ * ends it, a CR or U+2028 included; a bare label with the lines under it, up to a heading, another
+ * label or a rule; and a heading's section up to the next heading no deeper outside a code fence,
+ * a heading or label inside one being text. Only the Risks reader uses it: `sectionAt` keeps its
+ * reading for its other readers (T061 (152), (157)).
+ */
+export function sectionsAt(lines: readonly string[], name: string): Section[] {
+  const heading = new RegExp(`^(#{2,})\\s+${escape(name)}\\b`, 'i');
+  const labelled = new RegExp(`^\\*\\*${escape(name)}:?\\*\\*:?(.*)$`, 'is');
+  let fence: string | undefined;
+  const fenced = lines.map((line) => {
+    const mark = FENCE.exec(line)?.[1];
+    const open = fence;
+    if (mark === undefined) return open !== undefined;
+    if (open === undefined) fence = mark;
+    else if (mark[0] === open[0] && mark.length >= open.length) fence = undefined;
+    return true;
+  });
+  const until = (from: number, ends: (line: string) => boolean) => {
+    const end = lines.findIndex((l, j) => j >= from && !fenced[j] && ends(l));
+    return lines.slice(from, end === -1 ? undefined : end);
+  };
+  const found: Section[] = [];
+  let read = 0;
+  for (const [i, line] of lines.entries()) {
+    // A line inside a fence, or inside a section already found, is that section's text.
+    if (fenced[i] || i < read) continue;
+    const label = labelled.exec(line);
+    if (label) {
+      const rest = label[1] ?? '';
+      const under = /\S/.test(rest)
+        ? []
+        : until(i + 1, (l) => /^(#+\s|\*\*[^*]+(\*\*:|:\*\*)|---|\*\*\*\s*$|___)/.test(l));
+      found.push({ first: i, lines: [rest, ...under] });
+      read = i + 1 + under.length;
+      continue;
+    }
+    const level = heading.exec(line)?.[1]?.length;
+    if (level === undefined) continue;
+    const body = until(i + 1, (l) => (/^(#+)\s/.exec(l)?.[1]?.length ?? Infinity) <= level);
+    found.push({ first: i + 1, heading: i, lines: body });
+    read = i + 1 + body.length;
+  }
+  return found;
+}
+
 export interface CriterionLine {
   /** 1-based line number in `spec.md`. */
   line: number;

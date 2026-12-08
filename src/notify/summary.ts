@@ -16,7 +16,7 @@ import {
   criteria,
   meaningful,
   section,
-  sectionAt,
+  sectionsAt,
   uncommented,
 } from '../stations/checks/spec.js';
 import { checkSecurityReport } from '../stations/checks/security.js';
@@ -301,22 +301,25 @@ function noReport(f: SummaryFacts, report: 'verify' | 'security', needs = ''): s
 const trimmed = (line: string) => line.replace(/^[ \t]+|[ \t\r]+$/g, '');
 
 /**
- * A spec section's meaningful lines, without list markers, and how many of its lines lose
- * something here: an HTML comment, or a `[placeholder]` that is the whole line.
+ * The meaningful lines of every spec section of that name, without list markers, how many of
+ * their lines lose something here, an HTML comment or a `[placeholder]` that is the whole line,
+ * and how many sections there are.
  */
 function specSection(spec: string, name: string) {
   const written = spec.split('\n');
   const read = uncommented(spec);
-  const at = sectionAt(read, name);
-  if (at === undefined) return undefined;
+  const all = sectionsAt(read, name);
+  if (all.length === 0) return undefined;
   const commented = (i: number) => written[i] !== read[i];
-  // After the trim above, then visible(), the trims in meaningful() and plain() find only U+0020.
-  const lines = at.lines.map((l) => visible(trimmed(l)));
-  const left = lines.filter(
-    (l, i) => commented(at.first + i) || (l !== '' && !meaningful(l)),
-  ).length;
-  const heading = at.heading !== undefined && commented(at.heading) ? 1 : 0;
-  return { shown: lines.filter(meaningful).map(plain), left: left + heading };
+  let left = 0;
+  const shown = all.flatMap((at) => {
+    // After the trim above, then visible(), the trims in meaningful() and plain() find only U+0020.
+    const lines = at.lines.map((l) => visible(trimmed(l)));
+    left += lines.filter((l, i) => commented(at.first + i) || (l !== '' && !meaningful(l))).length;
+    left += at.heading !== undefined && commented(at.heading) ? 1 : 0;
+    return lines.filter(meaningful).map(plain);
+  });
+  return { shown, left, sections: all.length };
 }
 
 /** A criterion's own lines for the Spec mapping: its text after the ID, then its continuation. */
@@ -342,9 +345,17 @@ function securityLines(f: SummaryFacts): string[] {
   const shown = ['Scans', 'Findings'].flatMap((name) =>
     (section(lines, name) ?? []).filter(meaningful),
   );
+  const placeholders = ['Scans', 'Findings'].flatMap((name) =>
+    (section(lines, name) ?? []).filter((l) => l.trim() !== '' && !meaningful(l)),
+  ).length;
   const r = checkSecurityReport(report);
   const gaps = r.missing.slice(0, r.missing.length - r.open.length);
-  return quoted(reportSource(f, 'security'), [...shown, ...gaps]);
+  const left = placeholders
+    ? [
+        `${plural(placeholders, 'line')} of its Scans and Findings left out here, for placeholders: read reports/security.md`,
+      ]
+    : [];
+  return [...quoted(reportSource(f, 'security'), [...shown, ...gaps]), ...left];
 }
 
 /** Open findings from both Verify reports, and the waivers in force at the checked head. */
@@ -699,15 +710,25 @@ function risks(f: SummaryFacts, gate: SummaryGate): Part {
   const spec = f.files?.spec;
   if (spec === undefined) return noSpec(f);
   const found = specSection(spec, 'Risks');
-  const left = found?.left
-    ? [
-        `${plural(found.left, 'line')} of the Risks section left out here, for HTML comments or placeholders: read spec.md`,
-      ]
-    : [];
+  const left = [
+    ...(found !== undefined && found.sections > 1
+      ? [`spec.md has ${String(found.sections)} Risks sections: all are read here`]
+      : []),
+    ...(found?.left
+      ? [
+          `${plural(found.left, 'line')} of the Risks section left out here, for HTML comments or placeholders: read spec.md`,
+        ]
+      : []),
+  ];
   const merge = gate === 'merge' ? mergeRisks(f) : [];
   if (found?.shown.length) return [...tier, ...quoted(source(f), found.shown), ...left, ...merge];
-  if (f.tier === 3)
-    return { missing: ['tier 3 needs a Risks section in spec.md', ...left].join('; ') };
+  if (f.tier === 3) {
+    const needs =
+      found === undefined
+        ? 'tier 3 needs a Risks section in spec.md'
+        : `tier 3 needs its risks written in spec.md's Risks section, which holds ${found.left ? 'only HTML comments or placeholders' : 'nothing'}`;
+    return { missing: [needs, ...left].join('; ') };
+  }
   const none = found === undefined ? 'spec.md has no Risks section' : 'its Risks section is empty';
   return [...tier, `none identified (${none}; required only at tier 3)`, ...left, ...merge];
 }
