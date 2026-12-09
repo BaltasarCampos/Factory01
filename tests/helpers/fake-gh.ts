@@ -609,7 +609,7 @@ function issueCommand(state: FakeGhState, sub: string | undefined, p: Parsed, ou
       const issue = findIssue(repo, p.positional[0]);
       if (repo.lockFailure !== undefined) throw new GhFailure(repo.lockFailure);
       // gh without a terminal refuses a locked issue (relockLockable, pkg/cmd/issue/lock).
-      if (issue.locked) throw new GhFailure(`issue #${String(issue.number)} already locked`);
+      if (issue.locked) throw new GhFailure('already locked');
       issue.locked = true;
       const by = { login: actor(state) };
       (issue.lockEvents ??= []).push({ event: 'locked', actor: by, created_at: tick(state) });

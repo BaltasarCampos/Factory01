@@ -245,7 +245,7 @@ Not part of it.
     expect(quotes('**Risks**: A leak.\u2028Data loss.\n')).toEqual([
       '> A leak.\\u{2028}Data loss.',
     ]);
-    expect(quotes('**Risks**:\n- A leak.\n\n- Lockout.\n**Owner**: me\n')).toEqual([
+    expect(quotes('**Risks**:\n- A leak.\n\n- Lockout.\n**Problem**: p\n')).toEqual([
       '> A leak.',
       '> Lockout.',
     ]);
@@ -277,6 +277,64 @@ Not part of it.
         "Known risks: tier 3 needs its risks written in spec.md's Risks section, which holds nothing",
       ],
     });
+  });
+
+  it.each([
+    ['inline code that opens with three backticks', '```npm test``` runs it.\n'],
+    ['a ```js line inside a fence', '```\nx\n```js\ny\n```\n'],
+    ['an unclosed fence inside a list item', '- item\n  ```\n  code\n\n'],
+    ['an unclosed fence', '```\nx\n'],
+    ['four backticks closed by three', '````\nx\n```\n'],
+    ['a tilde fence closed by backticks', '~~~\nx\n```\n'],
+  ])('AC-092: a Risks section after %s is read (T061 (152))', (_name, before) => {
+    for (const heading of ['## Risks', '# Risks', '### Risks']) {
+      const r = buildSummary(
+        facts({
+          tier: 2,
+          files: { spec: `${SPEC}\n${before}\n${heading}\n\n- Data loss.\n`, events: EVENTS },
+        }),
+      );
+      expect(r.ok && part(r.text, 'Known risks').slice(2), `${heading} after ${_name}`).toEqual([
+        '> Data loss.',
+      ]);
+    }
+  });
+
+  it('AC-092: reads a Risks section inside a closed fence, and bold-labelled risks under a bare label (T061 (152))', () => {
+    const quotes = (body: string) => {
+      const r = buildSummary(
+        facts({ tier: 2, files: { spec: `${SPEC}\n${body}`, events: EVENTS } }),
+      );
+      return r.ok ? part(r.text, 'Known risks').slice(2) : r;
+    };
+    expect(quotes('```\n## Risks\n\n- Data loss.\n```\n')).toEqual(['> Data loss.', '> ```']);
+    const under =
+      '\n**Data loss**: an upgrade drops the table.\n**Lockout**: admins are locked out.';
+    const quoted = [
+      '> **Data loss**: an upgrade drops the table.',
+      '> **Lockout**: admins are locked out.',
+    ];
+    expect(quotes(`**Risks**:${under}\n`)).toEqual(quoted);
+    expect(quotes(`**Risks:**${under.replaceAll('**: ', ':** ')}\n`)).toEqual(
+      quoted.map((l) => l.replaceAll('**: ', ':** ')),
+    );
+    // Only a label, with its colon, naming a section spec.md has ends it: Assumptions and
+    // Conflicts are plan.md's and Integrate's, and a bold word with no colon is a line of it.
+    expect(
+      quotes('**Risks**:\n**Assumptions** about the cache may not hold.\n- Lockout.\n'),
+    ).toEqual(['> **Assumptions** about the cache may not hold.', '> Lockout.']);
+    expect(
+      quotes(
+        '**Risks**:\n**Data loss**: x.\n**Conflicts**: two writers lose edits.\n**Lockout**: y.\n',
+      ),
+    ).toEqual([
+      '> **Data loss**: x.',
+      '> **Conflicts**: two writers lose edits.',
+      '> **Lockout**: y.',
+    ]);
+    // A label naming another section the factory reads ends it; a heading or rule does too.
+    expect(quotes(`**Risks**:${under}\n**Problem**: p\n- x\n`)).toEqual(quoted);
+    expect(quotes(`**Risks**:${under}\n---\n- x\n`)).toEqual(quoted);
   });
 
   it('AC-092: a re-approval shows the spec.md diff from the last approved blob', () => {

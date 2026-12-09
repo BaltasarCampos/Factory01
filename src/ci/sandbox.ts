@@ -107,12 +107,15 @@ export function probeBwrap(args: readonly string[], env: NodeJS.ProcessEnv, what
  * The bubblewrap arguments for a run in `work` (made by `mkdtemp`), starting in `cwd`, with the
  * folders in `readOnly`, inside `work`, bound read-only over its writable bind, and those in
  * `writable` bound writable after them, such as a read-only clone's `node_modules` for its install.
+ * With `scratch`, `work` is a tmpfs of the box's own, a path that exists only inside it, and no
+ * host folder is bound writable: bwrap binds by path and follows a link put there since.
  */
 export function sandboxArgs(
   work: string,
   cwd: string,
   readOnly: readonly string[] = [],
   writable: readonly string[] = [],
+  scratch = false,
 ): string[] {
   const root = factoryRoot();
   return [
@@ -132,7 +135,7 @@ export function sandboxArgs(
     ...ro(join(root, 'factory')),
     ...ro(join(root, 'node_modules')),
     ...['--proc', '/proc', ...DEV, '--tmpfs', '/tmp'],
-    ...['--bind', work, work],
+    ...(scratch ? ['--tmpfs', work] : ['--bind', work, work]),
     ...readOnly.flatMap((dir) => ['--ro-bind', dir, dir]),
     // After the read-only binds, so a writable folder inside one stays writable.
     ...writable.flatMap((dir) => ['--bind', dir, dir]),
