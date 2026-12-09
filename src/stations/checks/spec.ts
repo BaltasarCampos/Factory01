@@ -70,25 +70,47 @@ export function sectionAt(lines: readonly string[], name: string): Section | und
   return undefined;
 }
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+/**
+ * The sections the factory reads in spec.md, by the name each reader looks for (SPEC_SECTIONS, the
+ * criteria's regions, Clarifications, Assumptions, Conflicts), and Risks: a label naming one ends a
+ * bare label's lines, any other bold label being a line of them.
+ */
+const READ_SECTIONS = [
+  ...SPEC_SECTIONS,
+  'Risks',
+  'Clarifications',
+  'Assumptions',
+  'Conflicts',
+  'Acceptance Scenarios',
+  'Edge Cases',
+];
 
 /**
- * Every section of that name, read so that nothing in it goes unread: a labelled line whatever
- * ends it, a CR or U+2028 included; a bare label with the lines under it, up to a heading, another
- * label or a rule; and a heading's section up to the next heading no deeper outside a code fence,
- * a heading or label inside one being text. Only the Risks reader uses it: `sectionAt` keeps its
- * reading for its other readers (T061 (152), (157)).
+ * Every section of that name, read so that nothing in it goes unread (T061 (152), CommonMark's
+ * fences). A heading of any level, or a label, is looked for on every line, fenced or not, so a
+ * fence misread can only make a section longer: fence state only keeps a section from ending at a
+ * heading inside it. A labelled line is read whatever ends it, a CR or U+2028 included; a bare
+ * label takes the lines under it up to a heading, a rule or a label naming a section the factory
+ * reads. Only the Risks reader uses it: `sectionAt` keeps its reading for its other readers (T061
+ * (157)).
  */
 export function sectionsAt(lines: readonly string[], name: string): Section[] {
-  const heading = new RegExp(`^(#{2,})\\s+${escape(name)}\\b`, 'i');
-  const labelled = new RegExp(`^\\*\\*${escape(name)}:?\\*\\*:?(.*)$`, 'is');
+  const heading = new RegExp(`^(#+)\\s+${escape(name)}\\b`, 'i');
+  const label = (n: string) => `^\\*\\*(?:${n}):?\\*\\*:?`;
+  const labelled = new RegExp(`${label(escape(name))}(.*)$`, 'is');
+  const other = new RegExp(label(READ_SECTIONS.map(escape).join('|')), 'i');
+  // A backtick fence's info string holds no backtick; it closes on a line of its own character,
+  // as long, and nothing else after it.
   let fence: string | undefined;
-  const fenced = lines.map((line) => {
-    const mark = FENCE.exec(line)?.[1];
+  const fenced = lines.map((written) => {
+    const line = written.replace(/\r$/, '');
     const open = fence;
-    if (mark === undefined) return open !== undefined;
-    if (open === undefined) fence = mark;
-    else if (mark[0] === open[0] && mark.length >= open.length) fence = undefined;
+    if (open === undefined) {
+      fence = /^ {0,3}(`{3,})[^`]*$/.exec(line)?.[1] ?? /^ {0,3}(~{3,})/.exec(line)?.[1];
+      return fence !== undefined;
+    }
+    const mark = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+    if (mark !== undefined && mark[0] === open[0] && mark.length >= open.length) fence = undefined;
     return true;
   });
   const until = (from: number, ends: (line: string) => boolean) => {
@@ -98,14 +120,14 @@ export function sectionsAt(lines: readonly string[], name: string): Section[] {
   const found: Section[] = [];
   let read = 0;
   for (const [i, line] of lines.entries()) {
-    // A line inside a fence, or inside a section already found, is that section's text.
-    if (fenced[i] || i < read) continue;
-    const label = labelled.exec(line);
-    if (label) {
-      const rest = label[1] ?? '';
+    // A line inside a section already found is that section's text.
+    if (i < read) continue;
+    const named = labelled.exec(line);
+    if (named) {
+      const rest = named[1] ?? '';
       const under = /\S/.test(rest)
         ? []
-        : until(i + 1, (l) => /^(#+\s|\*\*[^*]+(\*\*:|:\*\*)|---|\*\*\*\s*$|___)/.test(l));
+        : until(i + 1, (l) => /^(#+\s|---|\*\*\*\s*$|___)/.test(l) || other.test(l));
       found.push({ first: i, lines: [rest, ...under] });
       read = i + 1 + under.length;
       continue;
