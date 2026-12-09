@@ -1492,14 +1492,30 @@ export class LocalLauncher implements LocalSessionLauncher {
     if (!guardrails.ok && guardrails.urgent !== true)
       return { ok: false, reason: `main at ${head.slice(0, 12)}: ${guardrails.reason}` };
     if (!guardrails.ok) return guardrails;
+    // Where nothing of the project is read, as the session's check runs: an empty folder under
+    // ~/.factory, every folder above it the Owner's own, so no session can write beside it.
+    let folder: string;
+    try {
+      const base = join(this.options.home, '.factory');
+      mkdirSync(base, { recursive: true, mode: 0o700 });
+      folder = mkdtempSync(join(base, 'version-check-'));
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        reason: `the folder for claude --version cannot be made: ${visible(why)}`,
+      };
+    }
     try {
       const result = await this.run('claude', ['--version'], {
-        cwd: project,
+        cwd: folder,
         env: this.options.env,
       });
       return result.status === 0 ? { ok: true } : { ok: false, reason: 'claude --version failed' };
     } catch {
       return { ok: false, reason: 'claude is not installed' };
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
     }
   }
 
@@ -1725,7 +1741,7 @@ export class LocalLauncher implements LocalSessionLauncher {
           return folder;
         });
         await this.shellNames(empty, env);
-        await this.claudeVersion(cwd, env);
+        await this.claudeVersion(empty, env);
         this.nested(env);
         const proc = () => new ProcScan(this.options.proc);
         // Before the spawn: once claude runs, a failure here would stop it unrecorded.
@@ -2114,6 +2130,12 @@ export class LocalLauncher implements LocalSessionLauncher {
       ...(NO_ADVISOR.has(request.role) ? { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' } : {}),
       // No auto memory, beside the settings' autoMemoryEnabled: false.
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+      // No cron: a scheduled_tasks.json planted in the clone fires no task (T061 (122)).
+      CLAUDE_CODE_DISABLE_CRON: '1',
+      // claude's own git runs no hook and no fsmonitor command a session planted in the clone.
+      ...{ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.hooksPath' },
+      ...{ GIT_CONFIG_VALUE_0: '/dev/null', GIT_CONFIG_KEY_1: 'core.fsmonitor' },
+      GIT_CONFIG_VALUE_1: 'false',
       // Home is unreadable to sandboxed shells (T183): their temporary files and npm's cache here.
       ...{ TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, npm_config_cache: join(tmp, 'npm') },
       // No script runs and npx installs nothing; the command guard refuses the flags that beat these.

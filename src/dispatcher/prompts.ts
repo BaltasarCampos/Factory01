@@ -32,7 +32,9 @@ const incorrect = (path: string, why: string) =>
  */
 export function pinnedRelease(factory: string, sha: string, env = process.env): ReleaseFile {
   const git = (args: readonly string[], ok: readonly number[] = [0]) => {
-    const r = spawnSync('git', args, { cwd: factory, env, encoding: 'utf8' });
+    // Hooks and fsmonitor off, so a command added here later runs none of the clone's.
+    const off = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+    const r = spawnSync('git', [...off, ...args], { cwd: factory, env, encoding: 'utf8' });
     if (r.error === undefined && r.status !== null && ok.includes(r.status))
       return { status: r.status, out: r.stdout };
     const why = r.error?.message ?? (r.stderr.trim().split('\n')[0] || `exit ${String(r.status)}`);

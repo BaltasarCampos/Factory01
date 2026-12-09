@@ -40,7 +40,9 @@ export function featureOf(item: ItemRef): string {
 
 function run(ctx: BranchContext, args: readonly string[], input?: string) {
   // Past spawnSync's 1 MiB, git's output from a session's commit would end every pass (T061).
-  return spawnSync('git', args, {
+  // No hook and no fsmonitor command of the clone's runs, whatever a session left in its config.
+  const off = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+  return spawnSync('git', [...off, ...args], {
     cwd: ctx.projectDir,
     env: ctx.env ?? process.env,
     encoding: 'utf8',

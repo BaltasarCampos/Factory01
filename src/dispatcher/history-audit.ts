@@ -27,7 +27,9 @@ export function auditMain(
   env?: NodeJS.ProcessEnv,
 ): HistoryAudit {
   const remote = mainRef.includes('/') ? mainRef.slice(0, mainRef.indexOf('/')) : 'origin';
-  const listed = spawnSync('git', ['ls-remote', '--heads', remote], {
+  // Hooks and fsmonitor off, so a command added here later runs none of the clone's.
+  const off = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+  const listed = spawnSync('git', [...off, 'ls-remote', '--heads', remote], {
     cwd: projectDir,
     env,
     encoding: 'utf8',
