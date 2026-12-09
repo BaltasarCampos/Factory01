@@ -23,9 +23,9 @@ async function putBack(
   const removal = events.filter((e) => e.label === label && e.event === 'unlabeled').at(-1);
   const by = removal?.actor === undefined ? 'a deleted account' : visible(removal.actor);
   const scope = label === 'pause:line' ? '' : ` ${label.slice('pause:'.length)}`;
-  const text = `${label} was removed from the inbox #${String(inbox.inboxIssue)} at ${removal?.createdAt ?? 'an unknown time'} by ${by} without a signed resume, so the factory puts it back; only \`factory resume${scope}\` lifts the pause`;
+  const text = `${label} was removed from the inbox #${String(inbox.inboxIssue)} at ${removal?.createdAt ?? 'an unknown time'} by ${by} without a signed resume, so the factory puts it back; only \`factory resume${scope}\` lifts the pause. If the label is gone from the repository itself, every pass stops here until it is created again, which keeps the pause: \`gh label create ${label} --repo ${inbox.repo}\``;
   await alertOnce(inbox, { urgency: 'urgent', kind: 'pause-removed', text });
-  // A failed add throws and stops the pass: the label never counts as back.
+  // A failed add throws and stops the pass, a station's pause too: the label never counts as back.
   await addLabel(inbox.repo, inbox.inboxIssue, label, inbox);
 }
 

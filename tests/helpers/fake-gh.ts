@@ -87,8 +87,12 @@ export interface FakeRepo {
   postsThrough?: string;
   /** A comment that lands right after this issue's timeline is next read, once. */
   landsAfterTimeline?: { issue: number; comment: FakeComment };
-  /** What `gh issue lock` fails with; unset, it locks. */
+  /** What `gh issue lock` fails with; unset, it locks, refusing an issue already locked. */
   lockFailure?: string;
+  /** What befalls an issue right after its lock state is next read, once. */
+  afterLockRead?: 'locked' | 'unreadable';
+  /** What reading any timeline fails with; unset, it reads. */
+  timelineFailure?: string;
   /** What `gh workflow run` fails with; unset, it starts a run. */
   workflowFailure?: string;
   /** Canned responses for other `gh api` paths, keyed by path without the leading slash. */
@@ -132,6 +136,8 @@ function normaliseRepo(repo: DeepPartialRepo, clock: string): FakeRepo {
     ...(repo.postsThrough === undefined ? {} : { postsThrough: repo.postsThrough }),
     ...(repo.workflowFailure === undefined ? {} : { workflowFailure: repo.workflowFailure }),
     ...(repo.lockFailure === undefined ? {} : { lockFailure: repo.lockFailure }),
+    ...(repo.afterLockRead === undefined ? {} : { afterLockRead: repo.afterLockRead }),
+    ...(repo.timelineFailure === undefined ? {} : { timelineFailure: repo.timelineFailure }),
     ...(repo.landsAfterTimeline === undefined
       ? {}
       : { landsAfterTimeline: repo.landsAfterTimeline }),
@@ -602,6 +608,8 @@ function issueCommand(state: FakeGhState, sub: string | undefined, p: Parsed, ou
     case 'lock': {
       const issue = findIssue(repo, p.positional[0]);
       if (repo.lockFailure !== undefined) throw new GhFailure(repo.lockFailure);
+      // gh without a terminal refuses a locked issue (relockLockable, pkg/cmd/issue/lock).
+      if (issue.locked) throw new GhFailure(`issue #${String(issue.number)} already locked`);
       issue.locked = true;
       const by = { login: actor(state) };
       (issue.lockEvents ??= []).push({ event: 'locked', actor: by, created_at: tick(state) });
@@ -749,6 +757,7 @@ function apiCommand(state: FakeGhState, p: Parsed, out: string[]): void {
     // Pull requests are issues: GitHub serves their timeline at the same path.
     const item = repo.issues.find((i) => i.number === n) ?? repo.prs.find((p) => p.number === n);
     if (!item) throw new GhFailure('Not Found (HTTP 404)');
+    if (repo.timelineFailure !== undefined) throw new GhFailure(repo.timelineFailure);
     const locks = 'lockEvents' in item ? (item.lockEvents ?? []) : [];
     const events = [...(item.events ?? []), ...locks].sort((a, b) =>
       a.created_at.localeCompare(b.created_at),
@@ -775,6 +784,13 @@ function apiCommand(state: FakeGhState, p: Parsed, out: string[]): void {
     const repo = getRepo(state, one[1] ?? '');
     const issue = findIssue(repo, one[2]);
     out.push(JSON.stringify(repo.api[path] ?? { number: issue.number, locked: issue.locked }));
+    if (repo.afterLockRead === 'locked') {
+      issue.locked = true;
+      const by = { login: 'owner' };
+      (issue.lockEvents ??= []).push({ event: 'locked', actor: by, created_at: tick(state) });
+    }
+    if (repo.afterLockRead === 'unreadable') repo.api[path] = { number: issue.number };
+    delete repo.afterLockRead;
     return;
   }
   const list = /^repos\/([^/]+\/[^/]+)\/issues\?(.*)$/.exec(path);

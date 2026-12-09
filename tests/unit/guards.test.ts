@@ -235,9 +235,6 @@ describe("the command guard: nothing that shows a session's environment, where t
     ['reviewer', 'gh pr comment 1 -F ../other/notes.md'],
     ['intake', 'gh issue comment 1 -F ../x'],
     ['intake', 'gh issue comment 1 -F../x'],
-    // --recover reads a file and posts what it holds, as --body-file does.
-    ['intake', 'gh issue create --recover ../x'],
-    ['intake', 'gh issue create --recover=/etc/passwd'],
   ])('%s: %s reads a file outside the clone, and is refused', (role, command) => {
     expect(refusal(role, command)).toMatch(/^read: refused: .*outside the repository/);
   });
@@ -267,21 +264,15 @@ describe("the command guard: nothing that shows a session's environment, where t
   });
 
   it.each([
-    ['intake', 'gh issue comment 1 -F=/etc/passwd'],
-    ['intake', 'gh issue comment 1 -eF=/etc/passwd'],
-    ['reviewer', 'gh pr comment 7 -F=/etc/passwd'],
-    ['intake', 'gh issue create -t x -F=/etc/passwd'],
-  ])('%s: %s is refused', (role, command) => {
-    // The e of /etc is in the cluster, so the editor rule may refuse it first.
-    expect(refusal(role, command)).toMatch(/^(read|option): refused: /);
-  });
-
-  it.each([
-    ['intake', 'gh issue comment 1 -F=/srv/x'],
-    ['reviewer', 'gh pr comment 7 -F=/srv/x'],
-    ['intake', 'gh issue create -t x -F=/srv/x'],
-  ])('%s: %s reads the file after the =, as gh does, and is refused', (role, command) => {
-    expect(refusal(role, command)).toMatch(/^read: refused: .*gh reads \/srv\/x, outside/);
+    ['intake', 'gh issue comment 1 -F=/srv/x', '/srv/x'],
+    ['reviewer', 'gh pr comment 7 -F=/srv/x', '/srv/x'],
+    ['intake', 'gh issue create -t x -F=/srv/x', '/srv/x'],
+    // cluster() stops at the =, so the e of /etc never reaches the editor rule.
+    ['intake', 'gh issue comment 1 -F=/etc/passwd', '/etc/passwd'],
+    ['reviewer', 'gh pr comment 7 -F=/etc/passwd', '/etc/passwd'],
+    ['intake', 'gh issue create -t x -F=/etc/passwd', '/etc/passwd'],
+  ])('%s: %s reads the file after the =, as gh does, and is refused', (role, command, file) => {
+    expect(refusal(role, command)).toMatch(new RegExp(`^read: .*gh reads ${file}, outside`));
   });
 
   it.each([
@@ -313,14 +304,15 @@ describe("the command guard: nothing that shows a session's environment, where t
     expect((JSON.parse(readFileSync(tools, 'utf8')) as { npm: string }).npm).toBe(NPM_PINNED);
   });
 
-  it("refuses gh's --recover for a file outside the clone by its real path, and allows one in it", () => {
-    const places = { cwd: clone, clone, home };
-    const run = (command: string) => checkBash(policy, { role: 'intake', command, ...places });
-    // src/key.ts is a symlink in the clone to ~/.ssh/id_ed25519.
-    expect(run('gh issue create --recover src/key.ts')).toMatchObject({ allowed: false });
-    expect(run('gh issue create --recover=src/key.ts')).toMatchObject({ allowed: false });
-    expect(run('gh issue create --recover src/a.ts')).toEqual({ allowed: true });
-  });
+  it.each(['--recover x.json', '--recover=x.json'])(
+    "refuses gh issue create's %s, whose file in the clone could add any label",
+    (option) => {
+      const places = { cwd: clone, clone, home };
+      const command = `gh issue create ${option}`;
+      const decision = checkBash(policy, { role: 'intake', command, ...places });
+      expect(decision).toMatchObject({ allowed: false, rule: 'option' });
+    },
+  );
 
   it.each(['npm run env', 'npm run -s env', 'npm run --silent env'])(
     '%s, which prints the environment, is refused',
@@ -576,6 +568,22 @@ describe('the command guard: the deny rules, and what to use instead (T084, T075
     ['intake', 'gh issue edit 1 --milestone v1', /^option: /],
     ['intake', 'gh issue edit 1 --add-label bug --repo o/r', /^option: /],
     ['define', 'gh issue edit 1 --add-label bug -- 2', /^allowed$/],
+    // gh issue create takes a title, body and labels only (T084, Owner decision 2026-12-08).
+    [
+      'intake',
+      'gh issue create -a @copilot',
+      /^option: refused: gh issue create -a: gh issue create takes only -t\/--title, -b\/--body, -F\/--body-file and -l\/--label; leave the option out$/,
+    ],
+    ['intake', 'gh issue create -t x --assignee=@copilot', /^option: /],
+    ['intake', 'gh issue create -t x --milestone v1', /^option: /],
+    ['intake', 'gh issue create -t x -p Roadmap', /^option: /],
+    ['intake', 'gh issue create -t x --parent 3', /^option: /],
+    ['intake', 'gh issue create -t x --type Bug', /^option: /],
+    ['intake', 'gh issue create -T bug', /^option: /],
+    ['intake', 'gh issue create -t x -R o/r', /^option: /],
+    ['intake', 'gh issue new -t x -a @copilot', /^option: /],
+    ['intake', 'gh issue create -t x -b y -l security', /^allowed$/],
+    ['intake', 'gh issue create --title x --body-file notes.md', /^allowed$/],
     // Every other subcommand.
     ['intake', 'gh issue delete 1 --yes', /^allowlist: /],
     ['intake', 'gh issue transfer 1 o/other', /^allowlist: /],
@@ -728,6 +736,8 @@ describe('the command guard: the deny rules, and what to use instead (T084, T075
   it.each([
     ['intake', 'gh issue comment 1 -e'],
     ['intake', 'gh issue create -t x -eb y'],
+    // Its own e refuses it, before the file after the = is read.
+    ['intake', 'gh issue comment 1 -eF=/etc/passwd'],
     ['intake', 'gh issue comment 1 --editor=true'],
     ['reviewer', 'gh pr comment 7 -e -b x'],
   ])('refuses gh’s editor, a program gh starts, to the %s: %j', (role, command) => {
@@ -802,6 +812,8 @@ for (const file of ['.ssh/id_ed25519', '.factory/keys/approve_ed25519', 'project
   writeFileSync(join(home, file), 'x');
 for (const file of ['src/a.ts', '.env', 'specs/12-x/events.jsonl'])
   writeFileSync(join(clone, file), 'x');
+// What gh issue create --recover would read: a session can write such a file.
+writeFileSync(join(clone, 'x.json'), '{"Title":"t","Labels":["state:approved"]}');
 symlinkSync(join(home, 'project'), join(clone, 'linked'));
 symlinkSync(join(home, '.ssh/id_ed25519'), join(clone, 'src/key.ts'));
 symlinkSync(join(home, 'nowhere'), join(clone, 'src/dangling.ts'));

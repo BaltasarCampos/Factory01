@@ -122,6 +122,67 @@ describe('the inbox lock', () => {
     expect(t.alerts()).toHaveLength(2);
   });
 
+  it('goes on with no failure alert when the inbox is locked between its read and the lock (T061 (150))', async () => {
+    const t = unlocked(LOCKED, UNLOCKED);
+    edit((repo) => (repo.afterLockRead = 'locked'));
+
+    const result = await dispatchOnce(t.ctx);
+
+    expect(result.halted).toBeUndefined();
+    expect(t.locked()).toBe(true);
+    // The race's own lock is on the timeline the alert reads; no failure alert follows it.
+    expect(t.alerts()).toEqual([expect.stringContaining('urgency=urgent kind=inbox-unlocked -->')]);
+    expect(t.launched()).toBe(1);
+  });
+
+  it('halts naming both errors when the read after a failed lock fails too (T061 (150))', async () => {
+    const t = unlocked(LOCKED, UNLOCKED);
+    edit((repo) =>
+      Object.assign(repo, { lockFailure: 'HTTP 403: nope', afterLockRead: 'unreadable' }),
+    );
+
+    const result = await dispatchOnce(t.ctx);
+
+    expect(result.halted).toMatch(
+      /could not be locked .*: HTTP 403: nope; reading the lock again then failed too: .*locked is not a boolean/,
+    );
+    expect(t.alerts()).toEqual([
+      alert('urgent', 'the inbox #1 was unlocked at'),
+      expect.stringContaining('kind=inbox-lock-failed -->'),
+    ]);
+    expect(t.launched()).toBe(0);
+  });
+
+  it('halts with the failure alert, naming what to fix, when a never-locked inbox cannot be locked (T061 (151))', async () => {
+    const t = unlocked();
+    edit((repo) => (repo.lockFailure = 'HTTP 401: Bad credentials'));
+
+    const result = await dispatchOnce(t.ctx);
+
+    expect(result.halted).toContain(
+      `line stopped: the inbox #1 could not be locked; lock it yourself (\`gh issue lock 1 --repo ${REPO}\`), or fix what stops the factory's gh, its login or the network, and the next pass goes on;`,
+    );
+    expect(t.alerts()).toEqual([
+      alert('info', 'the inbox #1 was not locked'),
+      expect.stringContaining('kind=inbox-lock-failed -->'),
+    ]);
+    expect(t.launched()).toBe(0);
+  });
+
+  it('stops the pass, locking nothing, when the timeline cannot be read (T061 (151))', async () => {
+    const t = unlocked(UNLOCKED);
+    edit((repo) => (repo.timelineFailure = 'HTTP 502: timeline down'));
+
+    await expect(dispatchOnce(t.ctx)).rejects.toThrow(/timeline down/);
+
+    const made = calls().map((c) => c.slice(0, 2).join(' '));
+    expect(made).toContain(`api repos/${REPO}/issues/${String(INBOX)}`);
+    expect(locks()).toBe(0);
+    expect(t.locked()).toBe(false);
+    expect(t.alerts()).toEqual([]);
+    expect(t.launched()).toBe(0);
+  });
+
   it('alerts again for another unlock', async () => {
     const t = unlocked(LOCKED, UNLOCKED);
     await dispatchOnce(t.ctx);

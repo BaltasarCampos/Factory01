@@ -28,14 +28,26 @@ export async function enforcedLock(inbox: AlertTarget): Promise<string | undefin
   if (await isLocked(repo, issue, inbox)) return undefined;
   const last = (await lockEvents(repo, issue, inbox)).at(-1);
   await alertOnce(inbox, found(issue, last));
+  let why: string;
   try {
     await lockIssue(repo, issue, inbox);
     return undefined;
   } catch (err) {
-    // The alert's text holds no error, so it is raised once however gh's words change.
-    const since = last === undefined ? '' : ` after the ${last.event} event of ${last.createdAt}`;
-    const text = `line stopped: the inbox #${String(issue)} could not be locked${since}; lock it yourself (\`gh issue lock ${String(issue)} --repo ${repo}\`) or let the factory's gh do it, and the next pass goes on; \`factory dispatch\` prints why it failed`;
-    await alertOnce(inbox, { urgency: 'urgent', kind: 'inbox-lock-failed', text });
-    return `${text}: ${visible(err instanceof Error ? err.message : String(err))}`;
+    why = message(err);
   }
+  // gh refuses an inbox already locked, which the Owner or another pass may have done meanwhile:
+  // only a fresh read that says locked lets the pass go on.
+  let reread = '';
+  try {
+    if (await isLocked(repo, issue, inbox)) return undefined;
+  } catch (err) {
+    reread = `; reading the lock again then failed too: ${message(err)}`;
+  }
+  // The alert's text holds no error, so it is raised once however gh's words change.
+  const since = last === undefined ? '' : ` after the ${last.event} event of ${last.createdAt}`;
+  const text = `line stopped: the inbox #${String(issue)} could not be locked${since}; lock it yourself (\`gh issue lock ${String(issue)} --repo ${repo}\`), or fix what stops the factory's gh, its login or the network, and the next pass goes on; \`factory dispatch\` prints why it failed`;
+  await alertOnce(inbox, { urgency: 'urgent', kind: 'inbox-lock-failed', text });
+  return `${text}: ${why}${reread}`;
 }
+
+const message = (err: unknown) => visible(err instanceof Error ? err.message : String(err));

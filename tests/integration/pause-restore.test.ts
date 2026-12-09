@@ -138,6 +138,10 @@ describe('a removed pause label (AC-076)', () => {
 
     await expect(dispatchOnce(t.ctx)).rejects.toThrow(/pause:line/);
     expect(t.paused()).toEqual([]);
+    // The alert names the way to keep the pause and let the passes go on (T061 (148)).
+    expect(t.inbox()[0]?.body).toContain(
+      `If the label is gone from the repository itself, every pass stops here until it is created again, which keeps the pause: \`gh label create pause:line --repo ${REPO}\``,
+    );
     expect(t.launched()).toBe(0);
     edit((repo) => (repo.labels = labels));
     await dispatchOnce(t.ctx);
