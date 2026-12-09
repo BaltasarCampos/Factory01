@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { nodeBin, npmCli } from '../../src/ci/sandbox.js';
@@ -369,17 +369,22 @@ for (let i = 0; ; i++) {
     [
       'prints 9 MiB',
       "process.stdout.write('x'.repeat(9 * 1024 * 1024));",
-      /tsc could not run: .*ENOBUFS/,
+      /^tsc printed more than the hook reads, so .* was not checked: the check did not finish; the edit stands$/,
     ],
     [
       'prints 9 MiB of another file’s errors, then this file’s',
       "process.stdout.write('src/other.ts(1,1): error TS2322: x\\n'.repeat(300000) + 'src/a.ts(1,1): error TS2322: y\\n');",
-      /tsc could not run: .*ENOBUFS/,
+      /^tsc printed more than the hook reads, /,
     ],
     [
       'is killed by a signal',
       "process.kill(process.pid, 'SIGKILL');",
-      /tsc (was stopped by SIGKILL|exited with status 137)/,
+      /^tsc was stopped by a signal \(exit status 137\), so .*the check did not finish; the edit stands$/,
+    ],
+    [
+      'prints an error in this file, then kills itself',
+      "console.log('src/a.ts(1,1): error TS2322: y'); process.kill(process.pid, 'SIGKILL');",
+      /^tsc was stopped by a signal \(exit status 137\), so /,
     ],
   ])('blocks when tsc %s, never reading it as no type errors', async (_name, code, reason) => {
     const p = project();
@@ -399,7 +404,7 @@ for (let i = 0; ; i++) {
     const [tmp, sentinel] = [join(outside, 'session-tmp'), join(outside, 'sentinel-dir')];
     for (const dir of [tmp, sentinel]) mkdirSync(dir);
     writeFileSync(join(sentinel, 'secret'), 'sentinel');
-    // Prettier signals and sleeps while the task works, then hands its text back.
+    // Prettier only sleeps, long enough for the task to work, then hands its text back.
     const sleep = 'setTimeout(() => process.stdin.pipe(process.stdout), 1500);';
     standIn(join(p.clone, 'node_modules/.bin/prettier'), sleep);
     const through = `const fs = require('node:fs'); const out = {};
@@ -410,14 +415,18 @@ for (const [name, dir] of [['home', process.env.HOME], ['tmp', process.env.TMPDI
 console.log('error TS9999: <<' + JSON.stringify(out) + '>>');`;
     standIn(join(p.clone, 'node_modules/.bin/tsc'), through);
     const swap = join(outside, 'swap.cjs');
+    // Every name the swapper sees in the folder: a hook that made an entry there shows in it.
+    const seen = join(outside, 'seen.log');
+    writeFileSync(seen, '');
     writeFileSync(
       swap,
-      `const fs = require('node:fs'); const [tmp, sentinel] = process.argv.slice(2);
+      `const fs = require('node:fs'); const [tmp, sentinel, seen] = process.argv.slice(2);
 for (;;) for (const name of fs.readdirSync(tmp)) {
+  fs.appendFileSync(seen, name + '\\n');
   try { if (!fs.lstatSync(tmp + '/' + name).isSymbolicLink()) { fs.rmSync(tmp + '/' + name, { recursive: true }); fs.symlinkSync(sentinel, tmp + '/' + name); } } catch {}
 }`,
     );
-    const swapper = spawn(process.execPath, [swap, tmp, sentinel], { stdio: 'ignore' });
+    const swapper = spawn(process.execPath, [swap, tmp, sentinel, seen], { stdio: 'ignore' });
     vi.stubEnv('TMPDIR', tmp);
     let result;
     try {
@@ -435,12 +444,18 @@ for (;;) for (const name of fs.readdirSync(tmp)) {
     >;
     expect(readdirSync(sentinel)).toEqual(['secret']);
     expect(readFileSync(join(sentinel, 'secret'), 'utf8')).toBe('sentinel');
-    expect(out.homeRead).toBeUndefined();
-    expect(out.tmpRead).toBeUndefined();
+    // The planted tsc ran in the box and wrote only into its own tmpfs folders. The box's /tmp
+    // also lists the folder the clone sits in, a mount point bubblewrap makes for the clone's path.
+    const { tmp: inTmp, ...rest } = out as { tmp: string[] };
+    expect({ ...rest, tmp: inTmp.filter((name) => name !== basename(outside)) }).toEqual({
+      home: ['pwn'],
+      tmp: ['pwn'],
+    });
+    expect(readFileSync(seen, 'utf8')).toBe('');
     expect(readdirSync(tmp)).toEqual([]);
   });
 
-  it('hands bubblewrap no --bind at all, so no source under TMPDIR, the clone or home', async () => {
+  it('hands bubblewrap no --bind at all and a tmpfs for its HOME, so no source under TMPDIR, the clone or home', async () => {
     const p = project();
     const stub = join(dirname(p.clone), 'stub');
     mkdirSync(stub);
@@ -462,7 +477,11 @@ for (;;) for (const name of fs.readdirSync(tmp)) {
     for (const args of runs) {
       expect(args).not.toContain('--bind');
       expect(args).not.toContain('--bind-try');
-      expect(args).toContain('--tmpfs');
+      expect(args.some((arg, i) => arg === '--tmpfs' && args[i + 1] === '/scratch')).toBe(true);
+      const homes = args.flatMap((arg, i) =>
+        arg === '--setenv' && args[i + 1] === 'HOME' ? [args[i + 2]] : [],
+      );
+      expect(homes.at(-1)).toBe('/scratch');
     }
   });
 
