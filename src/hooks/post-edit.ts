@@ -4,10 +4,11 @@
 //
 // Both tools are the clone's own code: a binary in `node_modules/.bin`, a Prettier config or a
 // plugin it names, all of which a session can write. So they run only inside bubblewrap (T061
-// (122)), with no network, no home folder, and nothing of the clone writable: bubblewrap binds by
-// path and follows a link it finds there, which a session's background task can put at the edited
-// file after any check. So the hook opens the file once and never names it to bubblewrap: Prettier
-// gets its text on stdin and the hook writes the output back through the same descriptor. One
+// (122)), with no network, no home folder, and no host folder writable: bubblewrap binds by path
+// and follows a link it finds there, which a session's background task can put at the edited file,
+// or at a folder the hook made in the session's TMPDIR, after any check. So the hook opens the file
+// once and never names it to bubblewrap: Prettier gets its text on stdin and the hook writes the
+// output back through the same descriptor, and the box's HOME is a tmpfs of its own. One
 // limit covers both tools, under the hook's 120 s. Without bubblewrap the hook blocks; it never
 // runs them outside.
 import { spawnSync } from 'node:child_process';
@@ -17,15 +18,12 @@ import {
   existsSync,
   fstatSync,
   ftruncateSync,
-  mkdtempSync,
   openSync,
   readFileSync,
   readlinkSync,
   realpathSync,
-  rmSync,
   writeSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { sandboxArgs } from '../ci/sandbox.js';
 import type { HookContext, HookInput, HookResult } from './log.js';
@@ -93,24 +91,23 @@ const firstLines = (text: Buffer | string | null | undefined) =>
     .slice(0, 8)
     .join('\n');
 
+/** The box's own scratch folder: a tmpfs at this path, its HOME, which exists only inside it. */
+const SCRATCH = '/scratch';
+
 /**
- * `argv` in bubblewrap with the clone read-only and a fresh empty folder as its only writable one,
- * for at most `left` ms. A tool that did not finish, or ended any way but an exit status, is a
- * result of its own: `failed` says why, and the caller blocks on it, never reading it as a pass.
+ * `argv` in bubblewrap with the clone read-only and no host folder writable, for at most `left`
+ * ms. A tool that did not finish, or ended any way but an exit status, is a result of its own:
+ * `exited` is false and `how` says why, and the caller blocks on it, never reading it as a pass.
  */
-function inBox(
-  ctx: HookContext,
-  where: { clone: string; work: string },
-  argv: string[],
-  left: number,
-  input?: Buffer,
-) {
-  const args = sandboxArgs(where.work, where.clone, [where.clone]);
-  // After the arguments above, so this wins: a home that is the empty folder.
-  args.push('--setenv', 'HOME', where.work, ...argv);
+function inBox(ctx: HookContext, clone: string, argv: string[], left: number, input?: Buffer) {
+  const args = sandboxArgs(SCRATCH, clone, [clone], [], true);
+  // After the arguments above, so this wins: a home that is the box's own tmpfs.
+  args.push('--setenv', 'HOME', SCRATCH, ...argv);
   const env = { PATH: ctx.env?.PATH ?? process.env.PATH ?? '' };
+  // Prettier's output is about its input's size: no file is refused for its size alone.
+  const maxBuffer = 8 * 1024 * 1024 + 4 * (input?.length ?? 0);
   const result = spawnSync('bwrap', args, {
-    ...{ env, maxBuffer: 8 * 1024 * 1024, ...(input === undefined ? {} : { input }) },
+    ...{ env, maxBuffer, ...(input === undefined ? {} : { input }) },
     ...{ timeout: Math.max(1, left), killSignal: 'SIGKILL' },
   });
   const error = result.error as NodeJS.ErrnoException | undefined;
@@ -133,6 +130,7 @@ function inBox(
     stdout,
     stderr,
     ok: how === undefined,
+    exited: error === undefined && result.signal === null,
     timedOut: error?.code === 'ETIMEDOUT',
     how: how ?? '',
     status: result.status,
@@ -154,23 +152,22 @@ export function runPostEdit(
   if (typeof target !== 'string' || !TS_FILE.test(target)) return Promise.resolve({ block: false });
   const opened = openEdited(ctx.cwd, target);
   const { clone, file, fd } = opened;
-  const work = mkdtempSync(join(tmpdir(), 'post-edit-'));
-  const where = { clone, work };
   try {
     const end = Date.now() + limit;
     const text = readFileSync(fd);
     const prettier = tool(clone, 'prettier');
-    const format = inBox(ctx, where, [prettier, '--stdin-filepath', file], end - Date.now(), text);
+    const format = inBox(ctx, clone, [prettier, '--stdin-filepath', file], end - Date.now(), text);
     if (format.timedOut) return Promise.resolve(unfinished('prettier', target, limit));
     if (!format.ok || format.stdout === null) {
       const why = `prettier ${format.how}\n${firstLines(format.stderr)}`;
       return Promise.resolve({ block: true, reason: `prettier failed on ${target}: ${why}` });
     }
-    // The same descriptor, so a link put at the path since is never followed.
+    // The same descriptor, so a link put at the path since is never followed. Written first, then
+    // cut to length: a write that fails never leaves the file short.
     if (!format.stdout.equals(text)) {
-      ftruncateSync(fd, 0);
       for (let done = 0; done < format.stdout.length;)
         done += writeSync(fd, format.stdout, done, format.stdout.length - done, done);
+      ftruncateSync(fd, format.stdout.length);
     }
 
     // The profile always ships one; without it tsc would load every @types package (minutes).
@@ -180,11 +177,13 @@ export function runPostEdit(
     const left = end - Date.now();
     if (left <= 0) return Promise.resolve(unfinished('tsc', target, limit));
     const args = ['--noEmit', '--pretty', 'false', '-p', tsconfig];
-    const check = inBox(ctx, where, [tool(clone, 'tsc'), ...args], left);
+    const check = inBox(ctx, clone, [tool(clone, 'tsc'), ...args], left);
     if (check.timedOut) return Promise.resolve(unfinished('tsc', target, limit));
     const output = `${String(check.stdout ?? '')}${check.stderr}`;
-    // A tsc that failed with no diagnostics checked nothing: never read as "no type errors".
-    if (!check.ok && !/error TS\d+/.test(output))
+    // Only an exit status carries diagnostics: output cut off by an error or a signal, 9 MiB of
+    // another file's errors before this file's among them, says nothing of this file. A tsc that
+    // failed with no diagnostics checked nothing either: never read as "no type errors".
+    if (!check.exited || (!check.ok && !/error TS\d+/.test(output)))
       return Promise.resolve({
         block: true,
         reason: `tsc ${check.how} and printed no type error, so ${target} was not checked:\n${firstLines(output)}`,
@@ -198,6 +197,5 @@ export function runPostEdit(
     return Promise.resolve({ block: false });
   } finally {
     closeSync(fd);
-    rmSync(work, { recursive: true, force: true });
   }
 }

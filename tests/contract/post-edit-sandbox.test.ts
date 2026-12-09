@@ -257,7 +257,8 @@ describe('post-edit runs the clone’s tools only inside bubblewrap (T061 (122))
     const r = await attacked(({ clone }, code) => {
       writeFileSync(join(clone, 'prettier.config.cjs'), `throw new Error(${code});\n`);
     });
-    expect(r.report?.listing).toEqual(WAY_IN);
+    // Nothing the box binds under home leaves no home to list.
+    expect(r.report?.listing).toEqual(WAY_IN.length > 0 ? WAY_IN : 'unreadable');
     expect(r.report?.socket).toBe(false);
   });
 
@@ -325,6 +326,8 @@ for (let i = 0; ; i++) {
     } finally {
       flipper.kill('SIGKILL');
     }
+    // Some runs were refused, so the flipper raced the hook; some got through to the tools.
+    expect(refused).toBeGreaterThan(0);
     expect(refused).toBeLessThan(20);
     expect(readFileSync(sentinel, 'utf8')).toBe('sentinel');
     expect(readFileSync(join(p.clone, '.git/config'), 'utf8')).toBe('[core]\n');
@@ -335,7 +338,7 @@ for (let i = 0; ; i++) {
 
   it('refuses a FIFO for the edited file without waiting for it', () => {
     const p = project();
-    spawnSync('mkfifo', [join(p.clone, 'src/f.ts')]);
+    expect(spawnSync('mkfifo', [join(p.clone, 'src/f.ts')]).status).toBe(0);
     const started = Date.now();
     expect(() =>
       runPostEdit(
@@ -369,6 +372,11 @@ for (let i = 0; ; i++) {
       /tsc could not run: .*ENOBUFS/,
     ],
     [
+      'prints 9 MiB of another file’s errors, then this file’s',
+      "process.stdout.write('src/other.ts(1,1): error TS2322: x\\n'.repeat(300000) + 'src/a.ts(1,1): error TS2322: y\\n');",
+      /tsc could not run: .*ENOBUFS/,
+    ],
+    [
       'is killed by a signal',
       "process.kill(process.pid, 'SIGKILL');",
       /tsc (was stopped by SIGKILL|exited with status 137)/,
@@ -383,6 +391,79 @@ for (let i = 0; ; i++) {
     );
     expect(result.block).toBe(true);
     expect(result.reason).toMatch(reason);
+  });
+
+  it('a task swapping the session’s TMPDIR entries for links reaches nothing, and none is made', async () => {
+    const p = project();
+    const outside = dirname(p.clone);
+    const [tmp, sentinel] = [join(outside, 'session-tmp'), join(outside, 'sentinel-dir')];
+    for (const dir of [tmp, sentinel]) mkdirSync(dir);
+    writeFileSync(join(sentinel, 'secret'), 'sentinel');
+    // Prettier signals and sleeps while the task works, then hands its text back.
+    const sleep = 'setTimeout(() => process.stdin.pipe(process.stdout), 1500);';
+    standIn(join(p.clone, 'node_modules/.bin/prettier'), sleep);
+    const through = `const fs = require('node:fs'); const out = {};
+for (const [name, dir] of [['home', process.env.HOME], ['tmp', process.env.TMPDIR ?? '/tmp']]) {
+  try { fs.writeFileSync(dir + '/pwn', 'x'); } catch {}
+  try { out[name] = fs.readdirSync(dir); out[name + 'Read'] = fs.readFileSync(dir + '/secret', 'utf8'); } catch {}
+}
+console.log('error TS9999: <<' + JSON.stringify(out) + '>>');`;
+    standIn(join(p.clone, 'node_modules/.bin/tsc'), through);
+    const swap = join(outside, 'swap.cjs');
+    writeFileSync(
+      swap,
+      `const fs = require('node:fs'); const [tmp, sentinel] = process.argv.slice(2);
+for (;;) for (const name of fs.readdirSync(tmp)) {
+  try { if (!fs.lstatSync(tmp + '/' + name).isSymbolicLink()) { fs.rmSync(tmp + '/' + name, { recursive: true }); fs.symlinkSync(sentinel, tmp + '/' + name); } } catch {}
+}`,
+    );
+    const swapper = spawn(process.execPath, [swap, tmp, sentinel], { stdio: 'ignore' });
+    vi.stubEnv('TMPDIR', tmp);
+    let result;
+    try {
+      result = await runPostEdit(
+        { tool_input: { file_path: join(p.clone, 'src/a.ts') } },
+        { cwd: p.clone, now: () => new Date(), env: { PATH: process.env.PATH ?? '', TMPDIR: tmp } },
+      );
+    } finally {
+      swapper.kill('SIGKILL');
+      vi.unstubAllEnvs();
+    }
+    const out = JSON.parse(/<<(\{.*\})>>/s.exec(result.reason ?? '')?.[1] ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(readdirSync(sentinel)).toEqual(['secret']);
+    expect(readFileSync(join(sentinel, 'secret'), 'utf8')).toBe('sentinel');
+    expect(out.homeRead).toBeUndefined();
+    expect(out.tmpRead).toBeUndefined();
+    expect(readdirSync(tmp)).toEqual([]);
+  });
+
+  it('hands bubblewrap no --bind at all, so no source under TMPDIR, the clone or home', async () => {
+    const p = project();
+    const stub = join(dirname(p.clone), 'stub');
+    mkdirSync(stub);
+    const log = join(stub, 'args.log');
+    // A bwrap that records its arguments and hands its stdin back, as Prettier would.
+    const record = `require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n'); process.stdin.pipe(process.stdout);`;
+    writeFileSync(join(stub, 'bwrap'), `${SHEBANG}${record}\n`);
+    chmodSync(join(stub, 'bwrap'), 0o755);
+    const result = await runPostEdit(
+      { tool_input: { file_path: join(p.clone, 'src/a.ts') } },
+      { cwd: p.clone, now: () => new Date(), env: { PATH: `${stub}:${process.env.PATH ?? ''}` } },
+    );
+    expect(result).toEqual({ block: false });
+    const runs = readFileSync(log, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as string[]);
+    expect(runs).toHaveLength(2);
+    for (const args of runs) {
+      expect(args).not.toContain('--bind');
+      expect(args).not.toContain('--bind-try');
+      expect(args).toContain('--tmpfs');
+    }
   });
 
   it('refuses a link for the edited file, which bubblewrap would bind writable', () => {
