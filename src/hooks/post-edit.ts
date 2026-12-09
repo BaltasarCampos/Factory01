@@ -166,7 +166,8 @@ export function runPostEdit(
     const format = inBox(ctx, clone, [prettier, '--stdin-filepath', file], end - Date.now(), text);
     if (format.timedOut) return Promise.resolve(unfinished('prettier', target, limit));
     if (!format.ok || format.stdout === null) {
-      const why = `prettier ${format.how}\n${firstLines(format.stderr)}`;
+      const how = format.tooMuch ? 'printed more than the hook reads' : format.how;
+      const why = `prettier ${how}\n${firstLines(format.stderr)}`;
       return Promise.resolve({ block: true, reason: `prettier failed on ${target}: ${why}` });
     }
     // The same descriptor, so a link put at the path since is never followed. Written first, then

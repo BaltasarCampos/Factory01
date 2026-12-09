@@ -18,6 +18,7 @@ import { CONFIG_PATH } from '../install/project.js';
 import { ConfigError, parseConfig } from '../model/config.js';
 import type { ProjectConfig } from '../model/types.js';
 import { originRepo, releaseSource } from './rules.js';
+import { GIT_OFF } from '../git/off.js';
 
 export interface MainContext {
   readonly cwd: string;
@@ -51,7 +52,7 @@ export interface MergeContext extends MainContext {
 const NOTHING = 'nothing was merged';
 
 function run(cwd: string, env: NodeJS.ProcessEnv, args: readonly string[]) {
-  const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+  const result = spawnSync('git', [...GIT_OFF, ...args], {
     cwd,
     env,
     encoding: 'utf8',

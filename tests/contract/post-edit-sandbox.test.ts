@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
-import { basename, dirname, join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { nodeBin, npmCli } from '../../src/ci/sandbox.js';
@@ -382,8 +382,8 @@ for (let i = 0; ; i++) {
       /^tsc was stopped by a signal \(exit status 137\), so .*the check did not finish; the edit stands$/,
     ],
     [
-      'prints an error in this file, then kills itself',
-      "console.log('src/a.ts(1,1): error TS2322: y'); process.kill(process.pid, 'SIGKILL');",
+      'prints another file’s error, then kills itself',
+      "console.log('src/other.ts(1,1): error TS2322: x'); process.kill(process.pid, 'SIGKILL');",
       /^tsc was stopped by a signal \(exit status 137\), so /,
     ],
   ])('blocks when tsc %s, never reading it as no type errors', async (_name, code, reason) => {
@@ -396,6 +396,22 @@ for (let i = 0; ; i++) {
     );
     expect(result.block).toBe(true);
     expect(result.reason).toMatch(reason);
+  });
+
+  it('blocks, saying Prettier printed more than the hook reads, when it prints 9 MiB', async () => {
+    const p = project();
+    standIn(
+      join(p.clone, 'node_modules/.bin/prettier'),
+      "process.stdout.write('x'.repeat(9 * 1024 * 1024));",
+    );
+    const result = await runPostEdit(
+      { tool_input: { file_path: join(p.clone, 'src/a.ts') } },
+      { cwd: p.clone, now: () => new Date(), env: { PATH: process.env.PATH ?? '' } },
+    );
+    expect(result.block).toBe(true);
+    expect(result.reason).toMatch(
+      /^prettier failed on .*: prettier printed more than the hook reads/,
+    );
   });
 
   it('a task swapping the session’s TMPDIR entries for links reaches nothing, and none is made', async () => {
@@ -447,7 +463,10 @@ for (;;) for (const name of fs.readdirSync(tmp)) {
     // The planted tsc ran in the box and wrote only into its own tmpfs folders. The box's /tmp
     // also lists the folder the clone sits in, a mount point bubblewrap makes for the clone's path.
     const { tmp: inTmp, ...rest } = out as { tmp: string[] };
-    expect({ ...rest, tmp: inTmp.filter((name) => name !== basename(outside)) }).toEqual({
+    expect({
+      ...rest,
+      tmp: inTmp.filter((name) => name !== relative('/tmp', outside).split('/')[0]),
+    }).toEqual({
       home: ['pwn'],
       tmp: ['pwn'],
     });

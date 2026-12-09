@@ -14,6 +14,7 @@ import { parseConfig } from '../model/config.js';
 import { verifyReleaseTag } from '../release/tag.js';
 import type { ReleasePin } from '../model/types.js';
 import { ownerKeyPath } from './sign.js';
+import { GIT_OFF } from '../git/off.js';
 
 /** Routine variable holding the newest key in the cloud (set by the Owner at claude.ai). */
 export const SECOND_COPY_VAR = 'FACTORY_ALLOWED_SIGNERS';
@@ -114,7 +115,7 @@ export function secondCopy(env: NodeJS.ProcessEnv, home: string): string | undef
 }
 
 function gitShow(repo: string, object: string): string | undefined {
-  const result = spawnSync('git', ['-C', repo, 'show', object], { encoding: 'utf8' });
+  const result = spawnSync('git', [...GIT_OFF, '-C', repo, 'show', object], { encoding: 'utf8' });
   if (result.error) throw new KeyError(`could not run git: ${result.error.message}`);
   return result.status === 0 ? result.stdout : undefined;
 }
@@ -207,10 +208,14 @@ export function mainKeys(
   home?: string,
   warn?: (text: string) => void,
 ): ReleaseKeys {
-  const fetched = spawnSync('git', ['-C', projectRepo, 'fetch', '-q', 'origin', 'main'], {
-    env,
-    encoding: 'utf8',
-  });
+  const fetched = spawnSync(
+    'git',
+    [...GIT_OFF, '-C', projectRepo, 'fetch', '-q', 'origin', 'main'],
+    {
+      env,
+      encoding: 'utf8',
+    },
+  );
   if (fetched.error !== undefined || fetched.status !== 0)
     throw new KeyError(`cannot fetch main: ${fetched.stderr.trim() || 'git fetch failed'}`);
   const text = gitShow(projectRepo, 'origin/main:.factory/config');

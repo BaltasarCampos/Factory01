@@ -23,6 +23,7 @@ import { formatReleasePin, slugify } from '../model/naming.js';
 import { alert, projectInbox } from '../notify/inbox.js';
 import type { AgentsMode, ProjectConfig, ReleasePin } from '../model/types.js';
 import { RELEASE_TAG, verifyReleaseTag } from '../release/tag.js';
+import { GIT_OFF } from '../git/off.js';
 
 export const CONSENT = `Before anything is created, choose where agents may run:
 
@@ -34,7 +35,7 @@ The choice is saved as \`agents:\` in .factory/config.
 `;
 
 export function git(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv) {
-  const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+  const result = spawnSync('git', [...GIT_OFF, ...args], {
     cwd,
     env,
     encoding: 'utf8',
@@ -89,7 +90,7 @@ export function verifiedRelease(env: NodeJS.ProcessEnv, home: string, scratch: s
     throw new RefusedError(`${source}: origin ${url} is not the factory repository on GitHub`);
   const { tag, sha } = newestRelease(env, home);
 
-  const archive = spawnSync('git', ['archive', '--format=tar', sha, 'factory'], {
+  const archive = spawnSync('git', [...GIT_OFF, 'archive', '--format=tar', sha, 'factory'], {
     cwd: source,
     env,
     maxBuffer: 256 * 1024 * 1024,

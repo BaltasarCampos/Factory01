@@ -16,6 +16,17 @@ import { installedHash, snapshotFactory } from '../dispatcher/launcher/local.js'
 import { pinnedRelease, stationPrompt } from '../dispatcher/prompts.js';
 import type { AlertTarget } from '../notify/inbox.js';
 import { projectHere } from './pause.js';
+import { GIT_OFF } from '../git/off.js';
+
+/** The pass's first fetch, in the project clone, with the Owner's credentials and no hook. */
+export function fetchMain(cwd: string, env: NodeJS.ProcessEnv): void {
+  const fetched = spawnSync('git', [...GIT_OFF, '-C', cwd, 'fetch', '-q', 'origin', 'main'], {
+    env,
+    encoding: 'utf8',
+  });
+  if (fetched.error !== undefined || fetched.status !== 0)
+    throw new RefusedError(`cannot fetch main: ${fetched.stderr.trim() || 'git fetch failed'}`);
+}
 
 /**
  * The dispatcher's inputs for the project clone in `ctx.cwd`, and `close` to remove the
@@ -27,12 +38,7 @@ export async function projectDispatch(
   // The installed factory read once, at the start of `factory dispatch` or `factory run` (T061).
   snapshotFactory();
   const project = await projectHere(ctx);
-  const fetched = spawnSync('git', ['-C', ctx.cwd, 'fetch', '-q', 'origin', 'main'], {
-    env: ctx.env,
-    encoding: 'utf8',
-  });
-  if (fetched.error !== undefined || fetched.status !== 0)
-    throw new RefusedError(`cannot fetch main: ${fetched.stderr.trim() || 'git fetch failed'}`);
+  fetchMain(ctx.cwd, ctx.env);
   const dir = mkdtempSync(join(tmpdir(), 'factory-keys-'));
   const keysFor = releaseKeysFor(ctx.env, dir);
   const out = ctx.io.stdout;

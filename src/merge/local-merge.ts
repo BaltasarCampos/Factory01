@@ -21,13 +21,14 @@ import { postComment } from '../github/comments.js';
 import { closePr, viewPr } from '../github/prs.js';
 import { visible } from '../notify/summary.js';
 import type { MergeContext } from './context.js';
+import { GIT_OFF } from '../git/off.js';
 
 const NOTHING = 'nothing was merged';
 /** Head branches that persist after their merge (data-model § Pull request merge checks). */
 const PERSIST = ['claude/define', 'claude/factory-log'];
 
 function git(c: MergeContext, args: readonly string[]) {
-  const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+  const result = spawnSync('git', [...GIT_OFF, ...args], {
     cwd: c.cwd,
     env: c.env,
     encoding: 'utf8',

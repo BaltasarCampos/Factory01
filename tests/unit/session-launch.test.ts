@@ -657,6 +657,29 @@ describe('LocalLauncher (research R8, R9)', () => {
       },
     );
 
+    it('refuses, naming the folder, when it cannot be removed, never throwing', async () => {
+      let folder = '';
+      const run: Runner = (program, args, options) => {
+        if (args[0] !== '--version') return fakeRunner().run(program, args, options);
+        // A folder with a file in it that cannot be unlinked, as a read-only folder holds one.
+        folder = options.cwd;
+        writeFileSync(join(folder, 'left'), 'x');
+        chmodSync(folder, 0o500);
+        return Promise.resolve(VERSION);
+      };
+      const t = setup({ run });
+      try {
+        const result = await t.available();
+        expect(result.ok).toBe(false);
+        const reason = result.ok ? '' : result.reason;
+        expect(reason).toContain(`the folder ${folder} for claude --version could not be removed`);
+        expect(reason).toContain('remove it, then run the factory again');
+        expect(existsSync(folder)).toBe(true);
+      } finally {
+        chmodSync(folder, 0o700);
+      }
+    });
+
     it('refuses, naming the folder, when it cannot be made', async () => {
       const t = setup();
       const folder = join(t.home, '.factory');

@@ -15,9 +15,10 @@ import { buildManifest, serialiseManifest } from '../install/manifest.js';
 import { render } from '../install/render.js';
 import { formatReleasePin } from '../model/naming.js';
 import { lastSignedTag, RELEASE_TAG, ReleaseTagError, verifyReleaseTag } from '../release/tag.js';
+import { GIT_OFF } from '../git/off.js';
 
 function git(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv) {
-  const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+  const result = spawnSync('git', [...GIT_OFF, ...args], {
     cwd,
     env,
     encoding: 'utf8',

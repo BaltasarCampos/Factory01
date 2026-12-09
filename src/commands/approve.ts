@@ -46,6 +46,7 @@ import { configOnMain } from '../model/config.js';
 import { alertOnce } from '../notify/inbox.js';
 import { buildSummary, visible, type SummaryFacts } from '../notify/summary.js';
 import { projectHere } from './pause.js';
+import { GIT_OFF } from '../git/off.js';
 
 type Project = Awaited<ReturnType<typeof projectHere>>;
 type RecordFields = Pick<ApprovalRecord, 'tier' | 'branch' | 'spec_sha' | 'waives' | 'head'>;
@@ -142,10 +143,14 @@ export async function approvedRecord(
 
 /** Fetch the item branch from origin; the error text, or undefined once fetched. */
 function fetchBranch(project: Project, branch: string): string | undefined {
-  const fetched = spawnSync('git', ['-C', project.cwd, 'fetch', '-q', 'origin', branch], {
-    env: project.env,
-    encoding: 'utf8',
-  });
+  const fetched = spawnSync(
+    'git',
+    [...GIT_OFF, '-C', project.cwd, 'fetch', '-q', 'origin', branch],
+    {
+      env: project.env,
+      encoding: 'utf8',
+    },
+  );
   return fetched.status === 0 ? undefined : fetched.stderr.trim() || 'git fetch failed';
 }
 
@@ -156,7 +161,10 @@ interface BranchView {
 }
 
 const git = (project: Project, args: readonly string[]) =>
-  spawnSync('git', ['-C', project.cwd, ...args], { env: project.env, encoding: 'utf8' });
+  spawnSync('git', [...GIT_OFF, '-C', project.cwd, ...args], {
+    env: project.env,
+    encoding: 'utf8',
+  });
 
 /**
  * Fetch the item branch once, resolve it to one commit, and read every summary file at that

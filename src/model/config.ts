@@ -8,6 +8,7 @@ import { parseDocument } from 'yaml';
 import { RefusedError } from '../cli/env.js';
 import { parseReleasePin } from './naming.js';
 import type { AgentsMode, ProjectConfig } from './types.js';
+import { GIT_OFF } from '../git/off.js';
 
 /** Limits shipped with the factory release; projects may only make them stricter. */
 export interface ReleaseLimits {
@@ -158,7 +159,10 @@ export function configOnMain(
   env: NodeJS.ProcessEnv = process.env,
 ): ProjectConfig {
   const object = `${mainRef}:.factory/config`;
-  const result = spawnSync('git', ['-C', projectDir, 'show', object], { encoding: 'utf8', env });
+  const result = spawnSync('git', [...GIT_OFF, '-C', projectDir, 'show', object], {
+    encoding: 'utf8',
+    env,
+  });
   if (result.error !== undefined || result.status !== 0)
     throw new RefusedError(`cannot read ${object} in ${projectDir}`);
   return parseConfig(result.stdout);

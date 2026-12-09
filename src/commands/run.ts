@@ -15,6 +15,7 @@ import { alertFile, readAlertRecord } from '../notify/alert-record.js';
 import { alert, type AlertTarget } from '../notify/inbox.js';
 import { visible } from '../notify/summary.js';
 import { passLines, projectDispatch } from './dispatch.js';
+import { GIT_OFF } from '../git/off.js';
 
 export const RUN_PASS_LIMIT = 20;
 
@@ -104,9 +105,13 @@ export async function run(ctx: CommandContext): Promise<number> {
       try {
         return await dispatchOnce({ ...context, heartbeat });
       } catch (err) {
-        const main = spawnSync('git', ['-C', ctx.cwd, 'rev-parse', '--verify', 'origin/main'], {
-          ...{ env: ctx.env, encoding: 'utf8' },
-        });
+        const main = spawnSync(
+          'git',
+          [...GIT_OFF, '-C', ctx.cwd, 'rev-parse', '--verify', 'origin/main'],
+          {
+            ...{ env: ctx.env, encoding: 'utf8' },
+          },
+        );
         const head = main.status === 0 ? main.stdout.trim().slice(0, 12) : 'an unknown commit';
         // Main's inbox, as fetched: the working copy may be stale or another branch.
         let target = inbox;

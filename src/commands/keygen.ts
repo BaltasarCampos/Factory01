@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { ownerKeyPath, RECORD_NAMESPACE } from '../approvals/sign.js';
 import type { CommandContext } from '../cli/commands.js';
 import { ExitCode, RefusedError } from '../cli/env.js';
+import { GIT_OFF } from '../git/off.js';
 
 /** The `allowed_signers` line for a public key: principal `owner`, both signing namespaces. */
 export function allowedSignersLine(publicKey: string): string {
@@ -76,7 +77,7 @@ export function keygen(ctx: CommandContext): Promise<number> {
     ['user.signingkey', key],
     ['gpg.ssh.allowedSignersFile', signers],
   ] as const) {
-    const set = run('git', ['config', '--global', name, value], ctx.env);
+    const set = run('git', [...GIT_OFF, 'config', '--global', name, value], ctx.env);
     if (set.status !== 0) throw new RefusedError(`git config ${name} failed: ${set.stderr.trim()}`);
   }
 

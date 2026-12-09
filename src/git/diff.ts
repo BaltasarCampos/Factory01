@@ -15,6 +15,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { RefusedError } from '../cli/env.js';
+import { GIT_OFF } from './off.js';
 
 export type EntryType = 'regular' | 'binary' | 'symlink' | 'gitlink';
 
@@ -76,7 +77,7 @@ export function safeGit(
     'git',
     [
       ...['-c', `safe.directory=${realpathSync(repo)}`, '-c', 'core.attributesFile=/dev/null'],
-      ...['-c', 'core.hooksPath=/dev/null', '-c', 'submodule.recurse=false'],
+      ...[...GIT_OFF, '-c', 'submodule.recurse=false'],
       ...['-c', 'core.quotePath=false', ...args],
     ],
     {
@@ -354,7 +355,7 @@ export function resignView(
       'git',
       // Without core.attributesFile, git reads $XDG_CONFIG_HOME/git/attributes by default.
       [
-        ...['-c', 'core.attributesFile=/dev/null', 'diff', '--no-index', ...READ_FLAGS],
+        ...[...GIT_OFF, '-c', 'core.attributesFile=/dev/null', 'diff', '--no-index', ...READ_FLAGS],
         ...['waived.patch', 'head.patch'],
       ],
       {

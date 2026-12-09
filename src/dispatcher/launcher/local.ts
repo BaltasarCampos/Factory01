@@ -1506,17 +1506,24 @@ export class LocalLauncher implements LocalSessionLauncher {
         reason: `the folder for claude --version cannot be made: ${visible(why)}`,
       };
     }
+    let result: Availability;
     try {
-      const result = await this.run('claude', ['--version'], {
-        cwd: folder,
-        env: this.options.env,
-      });
-      return result.status === 0 ? { ok: true } : { ok: false, reason: 'claude --version failed' };
+      const ran = await this.run('claude', ['--version'], { cwd: folder, env: this.options.env });
+      result = ran.status === 0 ? { ok: true } : { ok: false, reason: 'claude --version failed' };
     } catch {
-      return { ok: false, reason: 'claude is not installed' };
-    } finally {
-      rmSync(folder, { recursive: true, force: true });
+      result = { ok: false, reason: 'claude is not installed' };
     }
+    // A folder that cannot be removed is never a pass, and never a throw that alerts at every start.
+    try {
+      rmSync(folder, { recursive: true, force: true });
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        reason: `the folder ${folder} for claude --version could not be removed (${visible(why)}); remove it, then run the factory again`,
+      };
+    }
+    return result;
   }
 
   /**
@@ -2130,7 +2137,8 @@ export class LocalLauncher implements LocalSessionLauncher {
       ...(NO_ADVISOR.has(request.role) ? { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: '1' } : {}),
       // No auto memory, beside the settings' autoMemoryEnabled: false.
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
-      // No cron: a scheduled_tasks.json planted in the clone fires no task (T061 (122)).
+      // No cron: probe-122b (5) records whether a scheduled_tasks.json planted in the clone fires
+      // with this unset and not with it set (T061 (122)).
       CLAUDE_CODE_DISABLE_CRON: '1',
       // claude's own git runs no hook and no fsmonitor command a session planted in the clone.
       ...{ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.hooksPath' },

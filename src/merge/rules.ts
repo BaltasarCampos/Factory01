@@ -25,6 +25,7 @@ import {
 import { parseConfig } from '../model/config.js';
 import { isSlug } from '../model/naming.js';
 import { verifiedManifest, verifyReleaseTag } from '../release/tag.js';
+import { GIT_OFF } from '../git/off.js';
 
 const CONFIG = '.factory/config';
 
@@ -80,7 +81,7 @@ export function originRepo(url: string): string | undefined {
 
 /** The repository a release names as its own source: `FACTORY_REPO` in its CI template. */
 export function releaseSource(factory: string, sha: string): string | undefined {
-  const shown = spawnSync('git', ['show', `${sha}:factory/workflows/ci.yml`], {
+  const shown = spawnSync('git', [...GIT_OFF, 'show', `${sha}:factory/workflows/ci.yml`], {
     cwd: factory,
     encoding: 'utf8',
   });

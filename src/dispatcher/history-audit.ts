@@ -6,6 +6,7 @@
 import { spawnSync } from 'node:child_process';
 import { HistoryError } from '../git/history.js';
 import type { MainMerges } from '../git/merges.js';
+import { GIT_OFF } from '../git/off.js';
 
 export interface HistoryAudit {
   /** Why main fails the signed-history rule, naming the first commit that is not signed. */
@@ -27,9 +28,7 @@ export function auditMain(
   env?: NodeJS.ProcessEnv,
 ): HistoryAudit {
   const remote = mainRef.includes('/') ? mainRef.slice(0, mainRef.indexOf('/')) : 'origin';
-  // Hooks and fsmonitor off, so a command added here later runs none of the clone's.
-  const off = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
-  const listed = spawnSync('git', [...off, 'ls-remote', '--heads', remote], {
+  const listed = spawnSync('git', [...GIT_OFF, 'ls-remote', '--heads', remote], {
     cwd: projectDir,
     env,
     encoding: 'utf8',

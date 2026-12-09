@@ -19,6 +19,7 @@ import {
   manifestMismatches,
 } from './manifest.js';
 import { render } from './render.js';
+import { GIT_OFF } from '../git/off.js';
 
 export const DEFINE_BRANCH = 'claude/define';
 export const CONFIG_PATH = '.factory/config';
@@ -89,7 +90,7 @@ export function createDefineBranch(workdir: string, env: NodeJS.ProcessEnv = pro
     ['branch', DEFINE_BRANCH, 'HEAD'],
     ['push', '-q', 'origin', `refs/heads/${DEFINE_BRANCH}`],
   ]) {
-    const result = spawnSync('git', args, { cwd: workdir, env, encoding: 'utf8' });
+    const result = spawnSync('git', [...GIT_OFF, ...args], { cwd: workdir, env, encoding: 'utf8' });
     if (result.error) throw new EnvironmentError(`could not run git: ${result.error.message}`);
     if (result.status !== 0)
       throw new RefusedError(`git ${args.join(' ')} failed: ${result.stderr.trim()}`);
