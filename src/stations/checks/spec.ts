@@ -71,16 +71,15 @@ export function sectionAt(lines: readonly string[], name: string): Section | und
 }
 
 /**
- * The sections the factory reads in spec.md, by the name each reader looks for (SPEC_SECTIONS, the
- * criteria's regions, Clarifications, Assumptions, Conflicts), and Risks: a label naming one ends a
- * bare label's lines, any other bold label being a line of them.
+ * The sections spec.md has: what its readers look for there (SPEC_SECTIONS, Clarifications, the
+ * criteria's two regions) and Risks. Assumptions and Conflicts are plan.md's and Integrate's, not
+ * spec.md's. A label naming one, with its colon, ends a bare label's lines; any other bold line,
+ * a bold word with no colon included, is one of them.
  */
 const READ_SECTIONS = [
   ...SPEC_SECTIONS,
   'Risks',
   'Clarifications',
-  'Assumptions',
-  'Conflicts',
   'Acceptance Scenarios',
   'Edge Cases',
 ];
@@ -98,7 +97,10 @@ export function sectionsAt(lines: readonly string[], name: string): Section[] {
   const heading = new RegExp(`^(#+)\\s+${escape(name)}\\b`, 'i');
   const label = (n: string) => `^\\*\\*(?:${n}):?\\*\\*:?`;
   const labelled = new RegExp(`${label(escape(name))}(.*)$`, 'is');
-  const other = new RegExp(label(READ_SECTIONS.map(escape).join('|')), 'i');
+  const other = new RegExp(
+    `^\\*\\*(?:${READ_SECTIONS.map(escape).join('|')})(?:\\*\\*:|:\\*\\*)`,
+    'i',
+  );
   // A backtick fence's info string holds no backtick; it closes on a line of its own character,
   // as long, and nothing else after it.
   let fence: string | undefined;

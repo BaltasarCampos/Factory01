@@ -4,10 +4,28 @@
 //
 // Both tools are the clone's own code: a binary in `node_modules/.bin`, a Prettier config or a
 // plugin it names, all of which a session can write. So they run only inside bubblewrap (T061
-// (122)), with no network, no home folder, the clone read-only but the edited file, and one limit
-// for both under the hook's 120 s. Without bubblewrap the hook blocks; it never runs them outside.
+// (122)), with no network, no home folder, and nothing of the clone writable: bubblewrap binds by
+// path and follows a link it finds there, which a session's background task can put at the edited
+// file after any check. So the hook opens the file once and never names it to bubblewrap: Prettier
+// gets its text on stdin and the hook writes the output back through the same descriptor. One
+// limit covers both tools, under the hook's 120 s. Without bubblewrap the hook blocks; it never
+// runs them outside.
 import { spawnSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  ftruncateSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  writeSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
 import { sandboxArgs } from '../ci/sandbox.js';
 import type { HookContext, HookInput, HookResult } from './log.js';
@@ -40,48 +58,85 @@ function diagnosticsFor(output: string, cwd: string, file: string): string[] {
 }
 
 /**
- * The edited file by its real path, which must be a plain path inside the clone: bubblewrap would
- * follow a link and bind whatever it names, writable.
+ * The edited file, opened once and checked through its descriptor: a regular file with one link,
+ * at its plain path inside the clone, which `/proc/self/fd` gives as the kernel resolved it. A
+ * link, a FIFO (opened without waiting) or a second name for the file is refused here.
  */
-function editedFile(cwd: string, target: string): { clone: string; file: string } {
+function openEdited(cwd: string, target: string): { clone: string; file: string; fd: number } {
   const clone = realpathSync(cwd);
-  const named = resolve(cwd, target);
-  let file: string;
+  const file = join(clone, relative(resolve(cwd), resolve(cwd, target)));
+  const refuse = (why: string) => new HookError(`${target} is ${why}; post-edit does not check it`);
+  if (!file.startsWith(clone + sep)) throw refuse('outside the clone');
+  let fd: number;
   try {
-    file = realpathSync(named);
-  } catch {
-    throw new HookError(`${target} does not exist, so post-edit cannot check it`);
+    fd = openSync(file, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    throw refuse(code === 'ELOOP' ? 'a link' : `not readable and writable (${code ?? 'error'})`);
   }
-  const plain = join(clone, relative(resolve(cwd), named));
-  if (file !== plain || !file.startsWith(clone + sep))
-    throw new HookError(`${target} is not a plain file inside the clone; post-edit checks no link`);
-  return { clone, file };
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw refuse('not a regular file');
+    if (stat.nlink !== 1) throw refuse('a file with another name');
+    if (readlinkSync(`/proc/self/fd/${String(fd)}`) !== file) throw refuse('not at its plain path');
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  return { clone, file, fd };
 }
 
+/** The first lines of a tool's own words, for the session. */
+const firstLines = (text: Buffer | string | null | undefined) =>
+  String(text ?? '')
+    .split('\n')
+    .slice(0, 8)
+    .join('\n');
+
 /**
- * `argv` in bubblewrap with the clone read-only but `file`, so `.claude/`, `.git/`, `.mcp.json`
- * and every protected file stay as they are, however the tool's code behaves; at most `left` ms.
+ * `argv` in bubblewrap with the clone read-only and a fresh empty folder as its only writable one,
+ * for at most `left` ms. A tool that did not finish, or ended any way but an exit status, is a
+ * result of its own: `failed` says why, and the caller blocks on it, never reading it as a pass.
  */
 function inBox(
   ctx: HookContext,
-  where: { clone: string; file: string },
+  where: { clone: string; work: string },
   argv: string[],
   left: number,
+  input?: Buffer,
 ) {
-  const args = [...sandboxArgs(where.clone, where.clone, [where.clone], [where.file])];
-  // After the arguments above, so these win: a home that holds nothing.
-  args.push('--setenv', 'HOME', '/tmp', ...argv);
+  const args = sandboxArgs(where.work, where.clone, [where.clone]);
+  // After the arguments above, so this wins: a home that is the empty folder.
+  args.push('--setenv', 'HOME', where.work, ...argv);
   const env = { PATH: ctx.env?.PATH ?? process.env.PATH ?? '' };
   const result = spawnSync('bwrap', args, {
-    ...{ env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
+    ...{ env, maxBuffer: 8 * 1024 * 1024, ...(input === undefined ? {} : { input }) },
     ...{ timeout: Math.max(1, left), killSignal: 'SIGKILL' },
   });
-  const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
-  if (code === 'ENOENT')
+  const error = result.error as NodeJS.ErrnoException | undefined;
+  if (error?.code === 'ENOENT')
     throw new HookError(
       'the project’s tools run only inside bubblewrap, which is not installed (sudo apt install bubblewrap)',
     );
-  return { ...result, timedOut: code === 'ETIMEDOUT' };
+  const stdout = result.stdout as Buffer | null;
+  const errors = result.stderr as Buffer | null;
+  const stderr = errors === null ? '' : errors.toString();
+  const how =
+    error !== undefined
+      ? `could not run: ${error.message}`
+      : result.signal !== null
+        ? `was stopped by ${result.signal}`
+        : result.status === 0
+          ? undefined
+          : `exited with status ${String(result.status)}`;
+  return {
+    stdout,
+    stderr,
+    ok: how === undefined,
+    timedOut: error?.code === 'ETIMEDOUT',
+    how: how ?? '',
+    status: result.status,
+  };
 }
 
 const unfinished = (name: string, target: string, limit: number): HookResult => ({
@@ -97,33 +152,52 @@ export function runPostEdit(
   const toolInput = input.tool_input as Record<string, unknown> | undefined;
   const target = toolInput?.file_path;
   if (typeof target !== 'string' || !TS_FILE.test(target)) return Promise.resolve({ block: false });
-  const where = editedFile(ctx.cwd, target);
-  const { clone, file } = where;
-  const end = Date.now() + limit;
+  const opened = openEdited(ctx.cwd, target);
+  const { clone, file, fd } = opened;
+  const work = mkdtempSync(join(tmpdir(), 'post-edit-'));
+  const where = { clone, work };
+  try {
+    const end = Date.now() + limit;
+    const text = readFileSync(fd);
+    const prettier = tool(clone, 'prettier');
+    const format = inBox(ctx, where, [prettier, '--stdin-filepath', file], end - Date.now(), text);
+    if (format.timedOut) return Promise.resolve(unfinished('prettier', target, limit));
+    if (!format.ok || format.stdout === null) {
+      const why = `prettier ${format.how}\n${firstLines(format.stderr)}`;
+      return Promise.resolve({ block: true, reason: `prettier failed on ${target}: ${why}` });
+    }
+    // The same descriptor, so a link put at the path since is never followed.
+    if (!format.stdout.equals(text)) {
+      ftruncateSync(fd, 0);
+      for (let done = 0; done < format.stdout.length;)
+        done += writeSync(fd, format.stdout, done, format.stdout.length - done, done);
+    }
 
-  const format = inBox(ctx, where, [tool(clone, 'prettier'), '--write', file], end - Date.now());
-  if (format.timedOut) return Promise.resolve(unfinished('prettier', target, limit));
-  if (format.status !== 0) {
-    return Promise.resolve({
-      block: true,
-      reason: `prettier failed on ${target}:\n${format.stderr}`,
-    });
+    // The profile always ships one; without it tsc would load every @types package (minutes).
+    const tsconfig = join(clone, 'tsconfig.json');
+    if (!existsSync(tsconfig))
+      throw new HookError(`no tsconfig.json in ${clone}; cannot type-check`);
+    const left = end - Date.now();
+    if (left <= 0) return Promise.resolve(unfinished('tsc', target, limit));
+    const args = ['--noEmit', '--pretty', 'false', '-p', tsconfig];
+    const check = inBox(ctx, where, [tool(clone, 'tsc'), ...args], left);
+    if (check.timedOut) return Promise.resolve(unfinished('tsc', target, limit));
+    const output = `${String(check.stdout ?? '')}${check.stderr}`;
+    // A tsc that failed with no diagnostics checked nothing: never read as "no type errors".
+    if (!check.ok && !/error TS\d+/.test(output))
+      return Promise.resolve({
+        block: true,
+        reason: `tsc ${check.how} and printed no type error, so ${target} was not checked:\n${firstLines(output)}`,
+      });
+    const errors = diagnosticsFor(output, clone, file);
+    if (errors.length > 0)
+      return Promise.resolve({
+        block: true,
+        reason: `type errors in ${target}:\n${errors.join('\n')}`,
+      });
+    return Promise.resolve({ block: false });
+  } finally {
+    closeSync(fd);
+    rmSync(work, { recursive: true, force: true });
   }
-
-  // The profile always ships one; without it tsc would load every @types package (minutes).
-  const tsconfig = join(clone, 'tsconfig.json');
-  if (!existsSync(tsconfig)) throw new HookError(`no tsconfig.json in ${clone}; cannot type-check`);
-  const args = ['--noEmit', '--pretty', 'false', '-p', tsconfig];
-  const left = end - Date.now();
-  if (left <= 0) return Promise.resolve(unfinished('tsc', target, limit));
-  const check = inBox(ctx, where, [tool(clone, 'tsc'), ...args], left);
-  if (check.timedOut) return Promise.resolve(unfinished('tsc', target, limit));
-  const errors = diagnosticsFor(`${check.stdout}${check.stderr}`, clone, file);
-  if (errors.length > 0) {
-    return Promise.resolve({
-      block: true,
-      reason: `type errors in ${target}:\n${errors.join('\n')}`,
-    });
-  }
-  return Promise.resolve({ block: false });
 }

@@ -318,6 +318,20 @@ Not part of it.
     expect(quotes(`**Risks:**${under.replaceAll('**: ', ':** ')}\n`)).toEqual(
       quoted.map((l) => l.replaceAll('**: ', ':** ')),
     );
+    // Only a label, with its colon, naming a section spec.md has ends it: Assumptions and
+    // Conflicts are plan.md's and Integrate's, and a bold word with no colon is a line of it.
+    expect(
+      quotes('**Risks**:\n**Assumptions** about the cache may not hold.\n- Lockout.\n'),
+    ).toEqual(['> **Assumptions** about the cache may not hold.', '> Lockout.']);
+    expect(
+      quotes(
+        '**Risks**:\n**Data loss**: x.\n**Conflicts**: two writers lose edits.\n**Lockout**: y.\n',
+      ),
+    ).toEqual([
+      '> **Data loss**: x.',
+      '> **Conflicts**: two writers lose edits.',
+      '> **Lockout**: y.',
+    ]);
     // A label naming another section the factory reads ends it; a heading or rule does too.
     expect(quotes(`**Risks**:${under}\n**Problem**: p\n- x\n`)).toEqual(quoted);
     expect(quotes(`**Risks**:${under}\n---\n- x\n`)).toEqual(quoted);

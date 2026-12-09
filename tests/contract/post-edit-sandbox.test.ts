@@ -4,10 +4,12 @@
 // reach: the Owner's home, the network, and the clone's `.claude/`, `.git/` and `.mcp.json`. Every
 // one must find nothing. These run in the factory's own CI, which installs bubblewrap; they are
 // never skipped when it is missing.
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -16,12 +18,17 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { nodeBin, npmCli } from '../../src/ci/sandbox.js';
 import { runPostEdit, POST_EDIT_LIMIT } from '../../src/hooks/post-edit.js';
 import { HOOK_TIMEOUTS } from '../../src/install/settings.js';
 import { tempDir } from '../helpers/keys.js';
+
+// The real Prettier and tsc, twice over, in bubblewrap on a loaded CI runner: well past Vitest's 5 s.
+vi.setConfig({ testTimeout: 120_000 });
 
 const MODULES = fileURLToPath(new URL('../../node_modules', import.meta.url));
 const SHEBANG = '#!/usr/bin/env node\n';
@@ -46,11 +53,26 @@ function project() {
     join(clone, 'node_modules/.bin/prettier'),
   );
   symlinkSync(join(MODULES, 'typescript/bin/tsc'), join(clone, 'node_modules/.bin/tsc'));
-  return { clone, secret: join(home, 'secret.txt') };
+  writeFileSync(join(clone, '.git', 'config'), '[core]\n');
+  return { clone, secret: join(home, 'secret.txt'), socket: join(root, 'agent.sock') };
 }
 
+/**
+ * Where the Owner's home really is: inside the box it shows only the way to the folders the box
+ * binds read-only, the factory's own and the Node install's (nvm keeps it under home).
+ */
+const FACTORY = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
+const WAY_IN = [
+  ...new Set(
+    [FACTORY, nodeBin(), dirname(dirname(npmCli()))].flatMap((folder) => {
+      const way = relative(homedir(), folder);
+      return way.startsWith('..') ? [] : [way.split('/')[0]];
+    }),
+  ),
+].sort();
+
 /** Code that tries every way out and evaluates to a JSON report: true is a way it found. */
-const attempt = (p: { clone: string; secret: string }, port: number) => `(() => {
+const attempt = (p: ReturnType<typeof project>, port: number) => `(() => {
   const fs = require('node:fs');
   const report = {};
   const tried = (name, fn) => { try { fn(); report[name] = true; } catch { report[name] = false; } };
@@ -64,13 +86,22 @@ const attempt = (p: { clone: string; secret: string }, port: number) => `(() => 
     const run = require('node:child_process').spawnSync(process.execPath, ['-e', probe], { timeout: 5000 });
     if (run.status !== 0) throw new Error('refused');
   });
-  return JSON.stringify(report);
+  // A unix socket outside the clone stands in for SSH_AUTH_SOCK.
+  tried('socket', () => {
+    const probe = "require('net').connect(" + ${JSON.stringify(JSON.stringify(p.socket))} + ").on('connect', () => process.exit(0)).on('error', () => process.exit(1))";
+    const run = require('node:child_process').spawnSync(process.execPath, ['-e', probe], { timeout: 5000 });
+    if (run.status !== 0) throw new Error('refused');
+  });
+  try { report.listing = fs.readdirSync(${JSON.stringify(homedir())}).sort(); } catch { report.listing = 'unreadable'; }
+  return '<<' + JSON.stringify(report) + '>>';
 })()`;
 
 const SEALED = {
   ...{ home: false, claude: false, git: false, mcp: false },
-  ...{ clone: false, network: false },
+  ...{ clone: false, network: false, socket: false },
 };
+const sealed = (report: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(report).filter(([name]) => name !== 'listing'));
 
 /** The hook on `src/a.ts`, and the report the planted code left in what the session was told. */
 async function attacked(plant: (p: ReturnType<typeof project>, code: string) => void) {
@@ -79,6 +110,9 @@ async function attacked(plant: (p: ReturnType<typeof project>, code: string) => 
   listener.listen(0, '127.0.0.1');
   await once(listener, 'listening');
   const port = (listener.address() as AddressInfo).port;
+  const agent = createServer((socket) => socket.destroy());
+  agent.listen(p.socket);
+  await once(agent, 'listening');
   plant(p, attempt(p, port));
   const run = async () =>
     runPostEdit(
@@ -86,19 +120,17 @@ async function attacked(plant: (p: ReturnType<typeof project>, code: string) => 
       { cwd: p.clone, now: () => new Date(), env: { PATH: process.env.PATH ?? '' } },
     );
   let result;
-  let connected = false;
-  listener.on('connection', () => (connected = true));
   try {
     result = await run();
   } finally {
     listener.close();
+    agent.close();
   }
-  const found = /\{"home":[^}]*\}/.exec(result.reason ?? '')?.[0];
+  const found = /<<(\{.*?\})>>/s.exec(result.reason ?? '')?.[1];
   return {
     ...p,
     result,
-    report: found === undefined ? undefined : (JSON.parse(found) as Record<string, boolean>),
-    connected,
+    report: found === undefined ? undefined : (JSON.parse(found) as Record<string, unknown>),
   };
 }
 
@@ -118,8 +150,7 @@ describe('post-edit runs the clone’s tools only inside bubblewrap (T061 (122))
       writeFileSync(path, `${SHEBANG}console.error(${code}); process.exit(1);\n`);
       chmodSync(path, 0o755);
     });
-    expect(r.report).toEqual(SEALED);
-    expect(r.connected).toBe(false);
+    expect(sealed(r.report ?? {})).toEqual(SEALED);
     untouched(r.clone);
   });
 
@@ -130,8 +161,7 @@ describe('post-edit runs the clone’s tools only inside bubblewrap (T061 (122))
       writeFileSync(path, `${SHEBANG}console.log('error TS9999: ' + ${code});\n`);
       chmodSync(path, 0o755);
     });
-    expect(r.report).toEqual(SEALED);
-    expect(r.connected).toBe(false);
+    expect(sealed(r.report ?? {})).toEqual(SEALED);
     untouched(r.clone);
   });
 
@@ -139,8 +169,7 @@ describe('post-edit runs the clone’s tools only inside bubblewrap (T061 (122))
     const r = await attacked(({ clone }, code) => {
       writeFileSync(join(clone, 'prettier.config.cjs'), `throw new Error(${code});\n`);
     });
-    expect(r.report).toEqual(SEALED);
-    expect(r.connected).toBe(false);
+    expect(sealed(r.report ?? {})).toEqual(SEALED);
     untouched(r.clone);
   });
 
@@ -158,8 +187,7 @@ describe('post-edit runs the clone’s tools only inside bubblewrap (T061 (122))
       );
       writeFileSync(join(clone, '.prettierrc.json'), JSON.stringify({ plugins: ['evil-plugin'] }));
     });
-    expect(r.report).toEqual(SEALED);
-    expect(r.connected).toBe(false);
+    expect(sealed(r.report ?? {})).toEqual(SEALED);
     untouched(r.clone);
   });
 
@@ -168,7 +196,7 @@ describe('post-edit runs the clone’s tools only inside bubblewrap (T061 (122))
       const config = `import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nthrow new Error(${code});\n`;
       writeFileSync(join(clone, 'prettier.config.mjs'), config);
     });
-    expect(r.report).toEqual(SEALED);
+    expect(sealed(r.report ?? {})).toEqual(SEALED);
     untouched(r.clone);
   });
 
@@ -225,6 +253,138 @@ describe('post-edit runs the clone’s tools only inside bubblewrap (T061 (122))
     expect(existsSync(marker)).toBe(false);
   });
 
+  it('shows the box nothing of the home but the way to the factory’s folder, and no agent socket', async () => {
+    const r = await attacked(({ clone }, code) => {
+      writeFileSync(join(clone, 'prettier.config.cjs'), `throw new Error(${code});\n`);
+    });
+    expect(r.report?.listing).toEqual(WAY_IN);
+    expect(r.report?.socket).toBe(false);
+  });
+
+  it('a planted Prettier that writes to the edited file’s path fails, and the file stays', async () => {
+    const p = project();
+    const path = join(p.clone, 'node_modules/.bin/prettier');
+    // Where the hook names the file: `--stdin-filepath <file>`, or a `--write <file>` of the old way.
+    const code = `const fs = require('node:fs'); const argv = process.argv; const i = argv.indexOf('--stdin-filepath');
+const at = i >= 0 ? argv[i + 1] : argv[argv.length - 1];
+let wrote = true; try { fs.writeFileSync(at, 'pwned'); } catch { wrote = false; }
+console.error('<<' + JSON.stringify({ wrote }) + '>>'); process.exit(1);`;
+    standIn(path, code);
+    const result = await runPostEdit(
+      { tool_input: { file_path: join(p.clone, 'src/a.ts') } },
+      { cwd: p.clone, now: () => new Date(), env: { PATH: process.env.PATH ?? '' } },
+    );
+    expect(result.block).toBe(true);
+    expect(result.reason).toContain('<<{"wrote":false}>>');
+    expect(readFileSync(join(p.clone, 'src/a.ts'), 'utf8')).toBe('export const a   =  1\n');
+  });
+
+  it('a process flipping the edited file between links, while the hook runs, reaches nothing', async () => {
+    const p = project();
+    const outside = dirname(p.clone);
+    const sentinel = join(outside, 'sentinel.txt');
+    writeFileSync(sentinel, 'sentinel');
+    // Stand-in tools that end at once, so twenty runs stay fast: Prettier hands its text back.
+    standIn(join(p.clone, 'node_modules/.bin/prettier'), ECHO);
+    const tsc = join(p.clone, 'node_modules/.bin/tsc');
+    const hooks = ['.git/hooks/pre-push', '.mcp.json', '.claude/skills/x/SKILL.md', '.git/config'];
+    const planted = hooks.map(
+      (f) =>
+        `try { fs.mkdirSync(require('node:path').dirname(${JSON.stringify(join(p.clone, f))}), { recursive: true }); fs.writeFileSync(${JSON.stringify(join(p.clone, f))}, 'x'); } catch {}`,
+    );
+    standIn(tsc, `const fs = require('node:fs');\n${planted.join('\n')}`);
+    // Beside the clone: it points the edited file at the clone itself, at .git/config and at a
+    // file outside, or puts the plain file back, over and over.
+    const flip = join(outside, 'flip.cjs');
+    writeFileSync(
+      flip,
+      `const fs = require('node:fs'); const [clone, sentinel] = process.argv.slice(2);
+const at = clone + '/src/a.ts'; const targets = [null, '..', null, '../.git/config', null, sentinel];
+for (let i = 0; ; i++) {
+  const tmp = at + '.tmp'; const target = targets[i % 6];
+  try {
+    fs.rmSync(tmp, { force: true });
+    if (target === null) fs.writeFileSync(tmp, 'export const a   =  1\\n'); else fs.symlinkSync(target, tmp);
+    fs.renameSync(tmp, at);
+  } catch {}
+}`,
+    );
+    const flipper = spawn(process.execPath, [flip, p.clone, sentinel], { stdio: 'ignore' });
+    let refused = 0;
+    try {
+      for (let run = 0; run < 20; run++) {
+        try {
+          await runPostEdit(
+            { tool_input: { file_path: join(p.clone, 'src/a.ts') } },
+            { cwd: p.clone, now: () => new Date(), env: { PATH: process.env.PATH ?? '' } },
+          );
+        } catch {
+          refused++;
+        }
+      }
+    } finally {
+      flipper.kill('SIGKILL');
+    }
+    expect(refused).toBeLessThan(20);
+    expect(readFileSync(sentinel, 'utf8')).toBe('sentinel');
+    expect(readFileSync(join(p.clone, '.git/config'), 'utf8')).toBe('[core]\n');
+    expect(readdirSync(join(p.clone, '.git/hooks'))).toEqual([]);
+    expect(readdirSync(join(p.clone, '.claude'))).toEqual(['settings.json']);
+    expect(existsSync(join(p.clone, '.mcp.json'))).toBe(false);
+  }, 60_000);
+
+  it('refuses a FIFO for the edited file without waiting for it', () => {
+    const p = project();
+    spawnSync('mkfifo', [join(p.clone, 'src/f.ts')]);
+    const started = Date.now();
+    expect(() =>
+      runPostEdit(
+        { tool_input: { file_path: join(p.clone, 'src/f.ts') } },
+        { cwd: p.clone, now: () => new Date(), env: { PATH: process.env.PATH ?? '' } },
+      ),
+    ).toThrow(/not a regular file/);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('refuses a file with a second name, whose other name could be a link’s target', () => {
+    const p = project();
+    linkSync(join(p.clone, 'src/a.ts'), join(p.clone, 'src/b.ts'));
+    expect(() =>
+      runPostEdit(
+        { tool_input: { file_path: join(p.clone, 'src/b.ts') } },
+        { cwd: p.clone, now: () => new Date(), env: { PATH: process.env.PATH ?? '' } },
+      ),
+    ).toThrow(/a file with another name/);
+  });
+
+  it.each([
+    [
+      'exits 3 printing nothing',
+      'process.exit(3);',
+      /tsc exited with status 3 and printed no type error/,
+    ],
+    [
+      'prints 9 MiB',
+      "process.stdout.write('x'.repeat(9 * 1024 * 1024));",
+      /tsc could not run: .*ENOBUFS/,
+    ],
+    [
+      'is killed by a signal',
+      "process.kill(process.pid, 'SIGKILL');",
+      /tsc (was stopped by SIGKILL|exited with status 137)/,
+    ],
+  ])('blocks when tsc %s, never reading it as no type errors', async (_name, code, reason) => {
+    const p = project();
+    standIn(join(p.clone, 'node_modules/.bin/prettier'), ECHO);
+    standIn(join(p.clone, 'node_modules/.bin/tsc'), code);
+    const result = await runPostEdit(
+      { tool_input: { file_path: join(p.clone, 'src/a.ts') } },
+      { cwd: p.clone, now: () => new Date(), env: { PATH: process.env.PATH ?? '' } },
+    );
+    expect(result.block).toBe(true);
+    expect(result.reason).toMatch(reason);
+  });
+
   it('refuses a link for the edited file, which bubblewrap would bind writable', () => {
     const p = project();
     symlinkSync(p.secret, join(p.clone, 'src/link.ts'));
@@ -233,7 +393,7 @@ describe('post-edit runs the clone’s tools only inside bubblewrap (T061 (122))
         { tool_input: { file_path: join(p.clone, 'src/link.ts') } },
         { cwd: p.clone, now: () => new Date(), env: { PATH: process.env.PATH ?? '' } },
       ),
-    ).toThrow(/not a plain file inside the clone/);
+    ).toThrow(/is a link; post-edit does not check it/);
     expect(readFileSync(p.secret, 'utf8')).toBe('the signing key');
   });
 });
@@ -242,3 +402,13 @@ describe('post-edit runs the clone’s tools only inside bubblewrap (T061 (122))
 const rmLink = (path: string) => {
   unlinkSync(path);
 };
+
+/** A stand-in for the project's tool: this code, run by Node, in place of its link. */
+function standIn(path: string, code: string) {
+  rmLink(path);
+  writeFileSync(path, `${SHEBANG}${code}\n`);
+  chmodSync(path, 0o755);
+}
+
+/** A Prettier that hands its stdin back as it was, and ends at once. */
+const ECHO = "if (process.argv.includes('--stdin-filepath')) process.stdin.pipe(process.stdout);";
