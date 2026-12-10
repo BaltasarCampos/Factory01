@@ -10,6 +10,7 @@ import type { ReleaseKeys } from '../approvals/keys.js';
 import { bound } from '../cli/deadline.js';
 import { RefusedError } from '../cli/env.js';
 import { signedUnder } from './history.js';
+import { GIT_OFF } from './off.js';
 
 export interface AnswersAt {
   repo: string;
@@ -28,7 +29,7 @@ export type SignedAnswers =
 /** git's stdout; any failure throws. */
 export function gitOut(repo: string, args: readonly string[], env?: NodeJS.ProcessEnv): string {
   const limit = bound();
-  const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+  const result = spawnSync('git', [...GIT_OFF, ...args], {
     cwd: repo,
     env,
     encoding: 'utf8',

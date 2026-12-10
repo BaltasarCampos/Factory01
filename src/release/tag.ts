@@ -6,6 +6,7 @@ import type { ReleaseKeys } from '../approvals/keys.js';
 import { EnvironmentError, RefusedError } from '../cli/env.js';
 import { parseManifest } from '../install/manifest.js';
 import type { GuardrailManifest, ReleasePin } from '../model/types.js';
+import { GIT_OFF } from '../git/off.js';
 
 export const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
 
@@ -24,7 +25,7 @@ export class ReleaseTagError extends RefusedError {
 
 function git(repo: string, args: readonly string[]): { ok: boolean; out: string; err: string } {
   // Hooks off: verifying a tag must not run anything from the repository.
-  const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+  const result = spawnSync('git', [...GIT_OFF, ...args], {
     cwd: repo,
     encoding: 'utf8',
   });

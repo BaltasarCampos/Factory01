@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { EnvironmentError, RefusedError } from '../../src/cli/env.js';
@@ -594,6 +594,108 @@ describe('LocalLauncher (research R8, R9)', () => {
     expect(readSessionRecord(t.home, id)).toEqual(recordOf(t.home, id));
   });
 
+  it("claude's git, in the session's environment, runs no hook and no fsmonitor a session planted in the clone (T061 (122))", async () => {
+    const t = setup();
+    await t.launch(REQUEST);
+    const clone = work(t.home, '42-add-login');
+    const { env } = t.launcher.sessionShape({ project: t.repo.path, ...REQUEST }, clone, 'sonnet');
+    const marks = join(t.home, 'marks');
+    mkdirSync(marks);
+    const planted = (name: string) => `#!/bin/sh\n: > ${join(marks, name)}\n`;
+    writeFileSync(join(clone, '.git/hooks/pre-commit'), planted('hook'), { mode: 0o755 });
+    writeFileSync(join(clone, 'fsmonitor.sh'), planted('fsmonitor'), { mode: 0o755 });
+    runGit(clone, ['config', 'core.fsmonitor', join(clone, 'fsmonitor.sh')]);
+    const git = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    // The commands that would fire each: a commit for the hook, a status for the fsmonitor.
+    const through = (at: NodeJS.ProcessEnv) => {
+      for (const args of [['commit', '--allow-empty', '-qm', 'x', '--no-gpg-sign'], ['status']])
+        execFileSync(git, args, { cwd: clone, env: at, stdio: 'ignore' });
+      const seen = readdirSync(marks).sort();
+      for (const name of seen) rmSync(join(marks, name));
+      return seen;
+    };
+    // The same commands without the entries run both: the attack works, so its absence is the fix's.
+    const bare = Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_CONFIG_/.test(k)));
+    expect(through(bare)).toEqual(['fsmonitor', 'hook']);
+    expect(through(env)).toEqual([]);
+  });
+
+  it('runs claude --version in an empty folder: the shell check’s for a session, never the clone', async () => {
+    const t = setup();
+    await t.launch(REQUEST);
+    expect(t.versions()[0]?.cwd).toBe(join(t.home, '.factory', 'sessions', FIRST, 'shell-check'));
+  });
+
+  describe("available()'s claude --version", () => {
+    const check = (how: 'passes' | 'exits 1' | 'throws') => {
+      const seen: { cwd: string; listed: string[] }[] = [];
+      const run: Runner = (program, args, options) => {
+        if (args[0] !== '--version') return fakeRunner().run(program, args, options);
+        const { cwd } = options;
+        seen.push({ cwd, listed: readdirSync(cwd) });
+        if (how === 'throws') return Promise.reject(new Error('spawn claude ENOENT'));
+        return Promise.resolve(how === 'passes' ? VERSION : { ...VERSION, status: 1 });
+      };
+      return { seen, t: setup({ run }) };
+    };
+
+    it.each([
+      ['passes', { ok: true }],
+      ['exits 1', { ok: false, reason: 'claude --version failed' }],
+      ['throws', { ok: false, reason: 'claude is not installed' }],
+    ] as const)(
+      'runs it in an empty folder under ~/.factory, removed after it %s',
+      async (how, result) => {
+        const { seen, t } = check(how);
+        expect(await t.available()).toEqual(result);
+        // Never in the project clone, /tmp or a session's folder: only the Owner's folders above it.
+        expect(seen).toHaveLength(1);
+        expect(dirname(seen[0]?.cwd ?? '')).toBe(join(t.home, '.factory'));
+        expect(basename(seen[0]?.cwd ?? '')).toMatch(/^version-check-/);
+        expect(seen[0]?.listed).toEqual([]);
+        expect(existsSync(seen[0]?.cwd ?? '')).toBe(false);
+      },
+    );
+
+    it('refuses, naming the folder, when it cannot be removed, never throwing', async () => {
+      let folder = '';
+      const run: Runner = (program, args, options) => {
+        if (args[0] !== '--version') return fakeRunner().run(program, args, options);
+        // A folder with a file in it that cannot be unlinked, as a read-only folder holds one.
+        folder = options.cwd;
+        writeFileSync(join(folder, 'left'), 'x');
+        chmodSync(folder, 0o500);
+        return Promise.resolve(VERSION);
+      };
+      const t = setup({ run });
+      try {
+        const result = await t.available();
+        expect(result.ok).toBe(false);
+        const reason = result.ok ? '' : result.reason;
+        expect(reason).toContain(`the folder ${folder} for claude --version could not be removed`);
+        expect(reason).toContain('remove it, then run the factory again');
+        expect(existsSync(folder)).toBe(true);
+      } finally {
+        chmodSync(folder, 0o700);
+      }
+    });
+
+    it('refuses, naming the folder, when it cannot be made', async () => {
+      const t = setup();
+      const folder = join(t.home, '.factory');
+      chmodSync(folder, 0o500);
+      try {
+        const result = await t.available();
+        expect(result.ok).toBe(false);
+        expect(result.ok ? '' : result.reason).toMatch(
+          /^the folder for claude --version cannot be made: /,
+        );
+      } finally {
+        chmodSync(folder, 0o700);
+      }
+    });
+  });
+
   it('T125: sessionShape gives the environment, settings and arguments launch() spawns claude with', async () => {
     const t = setup();
     await t.launch(REQUEST);
@@ -706,9 +808,15 @@ describe('LocalLauncher (research R8, R9)', () => {
         .concat(['HOME', 'LANG', 'PATH', 'TERM', 'TMPDIR', 'npm_config_cache'])
         .concat(['npm_config_yes', 'npm_config_ignore_scripts'])
         .concat(['CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR', 'BASH_MAX_TIMEOUT_MS'])
-        .concat(['CLAUDE_CODE_DISABLE_AUTO_MEMORY'])
+        .concat(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_DISABLE_CRON'])
+        .concat(['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'])
+        .concat(['GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1'])
         .sort(),
     );
+    // No cron, and claude's own git with no hook and no fsmonitor command (T061 (122)).
+    expect(env).toMatchObject({ CLAUDE_CODE_DISABLE_CRON: '1', GIT_CONFIG_COUNT: '2' });
+    expect([env.GIT_CONFIG_KEY_0, env.GIT_CONFIG_VALUE_0]).toEqual(['core.hooksPath', '/dev/null']);
+    expect([env.GIT_CONFIG_KEY_1, env.GIT_CONFIG_VALUE_1]).toEqual(['core.fsmonitor', 'false']);
     // No auto memory in a role session, beside the settings' autoMemoryEnabled (28-5c-3a).
     expect(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe('1');
     // The watchdog's 12 minutes sit 2 above the longest command: raising one alone fails here.
@@ -855,7 +963,7 @@ describe('LocalLauncher (research R8, R9)', () => {
     // The clone is made by the time claude --version runs: its folder is made unwritable then.
     const run: Runner = (program, args, options) => {
       if (args[0] === '--version') {
-        held = dirname(options.cwd);
+        held = dirname(work(t.home, '42-add-login'));
         chmodSync(held, 0o500);
       }
       return old.run(program, args, options);

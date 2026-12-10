@@ -10,6 +10,7 @@ import { EnvironmentError, RefusedError } from '../cli/env.js';
 import { branchFeatureDir } from '../model/naming.js';
 import type { Station, Tier } from '../model/types.js';
 import { clean, visible } from '../notify/summary.js';
+import { GIT_OFF } from '../git/off.js';
 
 /** A file of the release, by its path under `factory/`. */
 export type ReleaseFile = (path: string) => string;
@@ -32,7 +33,7 @@ const incorrect = (path: string, why: string) =>
  */
 export function pinnedRelease(factory: string, sha: string, env = process.env): ReleaseFile {
   const git = (args: readonly string[], ok: readonly number[] = [0]) => {
-    const r = spawnSync('git', args, { cwd: factory, env, encoding: 'utf8' });
+    const r = spawnSync('git', [...GIT_OFF, ...args], { cwd: factory, env, encoding: 'utf8' });
     if (r.error === undefined && r.status !== null && ok.includes(r.status))
       return { status: r.status, out: r.stdout };
     const why = r.error?.message ?? (r.stderr.trim().split('\n')[0] || `exit ${String(r.status)}`);

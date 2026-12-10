@@ -9,6 +9,7 @@
 import { spawnSync } from 'node:child_process';
 import { RefusedError } from '../cli/env.js';
 import { gh, repoArg, type GhOptions } from '../github/gh.js';
+import { GIT_OFF } from '../git/off.js';
 
 /** `main` is not a branch `merge` checks: it is main's head, as `factory deploy` reads it. */
 export const BRANCH_KINDS = [
@@ -91,10 +92,14 @@ export function requiredChecksAt(
   profile: string,
   nothing = 'nothing was merged',
 ): RequiredChecks {
-  const shown = spawnSync('git', ['show', `${sha}:factory/profiles/${profile}/ci/${FILE}`], {
-    cwd: factory,
-    encoding: 'utf8',
-  });
+  const shown = spawnSync(
+    'git',
+    [...GIT_OFF, 'show', `${sha}:factory/profiles/${profile}/ci/${FILE}`],
+    {
+      cwd: factory,
+      encoding: 'utf8',
+    },
+  );
   if (shown.status !== 0)
     throw new RefusedError(`the release pinned on main has no ${FILE}; ${nothing}`);
   return loadRequiredChecks(shown.stdout);

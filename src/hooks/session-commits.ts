@@ -20,6 +20,7 @@ import { EnvironmentError } from '../cli/env.js';
 import { GIT_TIMEOUT, safeGit } from '../git/diff.js';
 import { visible } from '../notify/summary.js';
 import { sessionFolder, type SessionRecord } from './session.js';
+import { GIT_OFF } from '../git/off.js';
 
 /** What a station check reads: the session's head, in the factory's own clone. */
 export interface SessionOutput {
@@ -122,7 +123,7 @@ export const inSandbox = (
   env: NodeJS.ProcessEnv,
   io: { input?: string; limit?: number; name?: string; over?: string } = {},
 ): Buffer => {
-  const git = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never', ...args];
+  const git = ['git', ...GIT_OFF, '-c', 'protocol.allow=never', ...args];
   return inBox(git, clone, box, env, { name: `git ${args[0] ?? ''}`, ...io });
 };
 

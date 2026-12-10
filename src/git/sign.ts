@@ -3,6 +3,7 @@
 // terminal, never through an ssh-agent.
 import { spawnSync } from 'node:child_process';
 import { assertPassphraseTerminal, signingEnv, SigningError } from '../approvals/sign.js';
+import { GIT_OFF } from './off.js';
 
 export interface GitSignOptions {
   /** Working copy. */
@@ -23,7 +24,6 @@ function signingConfig(keyPath: string): string[] {
     ...['-c', 'gpg.format=ssh'],
     ...['-c', `user.signingkey=${keyPath}`],
     ...['-c', 'gpg.ssh.program=ssh-keygen'],
-    ...['-c', 'core.hooksPath=/dev/null'],
   ];
 }
 
@@ -31,7 +31,7 @@ function git(
   options: GitSignOptions,
   args: readonly string[],
 ): { status: number | null; stdout: string; stderr: string } {
-  const result = spawnSync('git', [...signingConfig(options.keyPath), ...args], {
+  const result = spawnSync('git', [...GIT_OFF, ...signingConfig(options.keyPath), ...args], {
     cwd: options.repo,
     env: signingEnv(options.env ?? process.env),
     // stdin stays the terminal: ssh-keygen prompts there for the passphrase.

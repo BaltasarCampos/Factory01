@@ -23,6 +23,7 @@ import { CONFIG_PATH } from '../install/project.js';
 import { ConfigError, parseConfig } from '../model/config.js';
 import { askConsent } from './new.js';
 import { projectHere } from './pause.js';
+import { GIT_OFF } from '../git/off.js';
 
 const SETTABLE: readonly string[] = [
   'agents',
@@ -54,7 +55,7 @@ export async function config(ctx: CommandContext): Promise<number> {
   const project = await projectHere(ctx);
   const env = project.env ?? ctx.env;
   const run = (args: readonly string[], extra: NodeJS.ProcessEnv = {}) => {
-    const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+    const result = spawnSync('git', [...GIT_OFF, ...args], {
       cwd: project.cwd,
       env: { ...env, ...extra },
       encoding: 'utf8',
@@ -112,7 +113,7 @@ export async function config(ctx: CommandContext): Promise<number> {
     // Main's tree with only the config replaced, on an index of its own.
     const index = { GIT_INDEX_FILE: join(scratch, 'index') };
     const step = (args: readonly string[], input?: string) => {
-      const result = spawnSync('git', args, {
+      const result = spawnSync('git', [...GIT_OFF, ...args], {
         cwd: project.cwd,
         env: { ...env, ...index },
         encoding: 'utf8',

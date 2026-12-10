@@ -28,6 +28,7 @@ import type { ReleaseKeys } from '../approvals/keys.js';
 import { RefusedError } from '../cli/env.js';
 import { parseConfig } from '../model/config.js';
 import type { ReleasePin } from '../model/types.js';
+import { GIT_OFF } from './off.js';
 
 export class HistoryError extends RefusedError {}
 
@@ -65,15 +66,22 @@ export const ledgerPath = (home: string, repo: string): string =>
   join(home, '.factory', 'verified', ...repo.split('/'));
 
 type Run = (
-  program: string,
   args: readonly string[],
+  program?: string,
 ) => { status: number; stdout: string; stderr: string };
 
 function runner(repo: string, env: NodeJS.ProcessEnv | undefined): Run {
-  return (program, args) => {
-    const result = spawnSync(program, args, { cwd: repo, env, encoding: 'utf8' });
+  return (args, program) => {
+    // Every git carries GIT_OFF: the walk runs in the Owner's clone, whose config a session may
+    // have written; only the ssh-keygen probe runs another program.
+    const result =
+      program === undefined
+        ? spawnSync('git', [...GIT_OFF, ...args], { cwd: repo, env, encoding: 'utf8' })
+        : spawnSync(program, args, { cwd: repo, env, encoding: 'utf8' });
     if (result.error !== undefined || result.status === null)
-      throw new HistoryError(`cannot run ${program}: ${result.error?.message ?? 'killed'}`);
+      throw new HistoryError(
+        `cannot run ${program ?? 'git'}: ${result.error?.message ?? 'killed'}`,
+      );
     return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   };
 }
@@ -87,7 +95,7 @@ function verifiedUnder(run: Run, keys: ReleaseKeys, commit: string): boolean {
     // listed key even where git would accept it.
     ...['-c', 'gpg.minTrustLevel=fully'],
   ];
-  return run('git', [...verify, 'verify-commit', commit]).status === 0;
+  return run([...verify, 'verify-commit', commit]).status === 0;
 }
 
 /** Whether `commit` is signed by a key `keys` lists and does not revoke, as the walk checks it. */
@@ -103,7 +111,7 @@ function deepen(run: Run, ref: string, baseline: string | undefined): void {
   const slash = ref.indexOf('/');
   const [remote, branch] =
     slash < 0 ? ['origin', ref] : [ref.slice(0, slash), ref.slice(slash + 1)];
-  const gitDir = run('git', ['rev-parse', '--absolute-git-dir']).stdout.trim();
+  const gitDir = run(['rev-parse', '--absolute-git-dir']).stdout.trim();
   const shallow = (): Set<string> => {
     try {
       return new Set(readFileSync(join(gitDir, 'shallow'), 'utf8').split('\n').filter(Boolean));
@@ -112,7 +120,7 @@ function deepen(run: Run, ref: string, baseline: string | undefined): void {
     }
   };
   const reached = (): boolean => {
-    const listed = run('git', ['rev-list', '--first-parent', ref]);
+    const listed = run(['rev-list', '--first-parent', ref]);
     if (listed.status !== 0)
       throw new HistoryError(`cannot read the history of ${ref}: ${listed.stderr.trim()}`);
     const commits = listed.stdout.split('\n').filter(Boolean);
@@ -131,7 +139,7 @@ function deepen(run: Run, ref: string, baseline: string | undefined): void {
     if (shallow().size === 0 || depth > 1 << 20)
       throw new HistoryError(`cannot deepen ${ref} to ${baseline ?? 'the root'}`);
     const how = baseline === undefined ? '--unshallow' : `--deepen=${String(depth)}`;
-    const fetched = run('git', ['fetch', '-q', how, remote, branch]);
+    const fetched = run(['fetch', '-q', how, remote, branch]);
     if (fetched.status !== 0)
       throw new HistoryError(
         `cannot deepen ${ref}: ${fetched.stderr.trim() || 'git fetch failed'}`,
@@ -140,14 +148,14 @@ function deepen(run: Run, ref: string, baseline: string | undefined): void {
   // `baseline` is read from the tip's config. It is the last commit before adoption, so it has
   // no config of its own; otherwise any commit could name its parent and pin its own keys.
   if (baseline === undefined) return;
-  if (run('git', ['cat-file', '-e', `${baseline}:.factory/config`]).status === 0)
+  if (run(['cat-file', '-e', `${baseline}:.factory/config`]).status === 0)
     throw new HistoryError(
       `baseline ${baseline} has .factory/config: it is not the commit before adoption`,
     );
   // The adopt commit added the config; its first parent is the only valid baseline.
-  const changes = run('git', ['rev-list', '--first-parent', '--reverse', ref, '--', CONFIG]);
+  const changes = run(['rev-list', '--first-parent', '--reverse', ref, '--', CONFIG]);
   const adopt = changes.stdout.split('\n')[0] ?? '';
-  const parent = run('git', ['rev-parse', '-q', '--verify', `${adopt}^1`]).stdout.trim();
+  const parent = run(['rev-parse', '-q', '--verify', `${adopt}^1`]).stdout.trim();
   if (adopt === '' || parent !== baseline)
     throw new HistoryError(
       `baseline ${baseline} is not where adoption happened: the parent of ${adopt || 'no commit'}, the first commit of ${ref} with ${CONFIG}`,
@@ -196,7 +204,7 @@ function walk(repo: string, keysFor: KeysFor, options: HistoryOptions, fetched: 
   const range = baseline === undefined ? ref : `${baseline}..${ref}`;
   const format = '--format=%H %P%x1f%(trailers:key=Factory-Merge,valueonly)%x1e';
   const args = ['log', '--first-parent', '--reverse', format, range];
-  const log = run('git', ['-c', 'log.showSignature=false', ...args]);
+  const log = run(['-c', 'log.showSignature=false', ...args]);
   if (log.status !== 0)
     throw new HistoryError(`cannot read the history of ${range}: ${log.stderr.trim()}`);
   const entries = log.stdout.split('\x1e').flatMap((entry) => {
@@ -205,16 +213,16 @@ function walk(repo: string, keysFor: KeysFor, options: HistoryOptions, fetched: 
     return commit === undefined ? [] : [{ commit, parents, trailers }];
   });
   // git verify-commit runs ssh-keygen; if it cannot start, every commit would read as unsigned.
-  run('ssh-keygen', ['-?']);
+  run(['-?'], 'ssh-keygen');
 
   const trustedUpTo =
     recorded === undefined ? -1 : entries.findIndex((e) => e.commit === recorded.commit);
   if (recorded !== undefined && trustedUpTo < 0) {
     // 0: this clone's main is an ancestor of the recorded commit, so it is behind (another clone
     // recorded a newer main); 1: it is not; otherwise this clone lacks the recorded commit.
-    const behind = run('git', ['merge-base', '--is-ancestor', ref, recorded.commit]).status;
+    const behind = run(['merge-base', '--is-ancestor', ref, recorded.commit]).status;
     if (behind !== 1 && !fetched) {
-      const fetch = run('git', ['fetch', '-q', 'origin', 'main']);
+      const fetch = run(['fetch', '-q', 'origin', 'main']);
       if (fetch.status !== 0)
         throw new HistoryError(`cannot fetch main: ${fetch.stderr.trim() || 'git fetch failed'}`);
       return walk(repo, keysFor, options, true);
@@ -227,7 +235,7 @@ function walk(repo: string, keysFor: KeysFor, options: HistoryOptions, fetched: 
   const signedUnder = (keys: ReleaseKeys, commit: string) => verifiedUnder(run, keys, commit);
   const keysByPin = new Map<string, ReleaseKeys>();
   const keysAt = (commit: string): ReleaseKeys => {
-    const shown = run('git', ['show', `${commit}:.factory/config`]);
+    const shown = run(['show', `${commit}:.factory/config`]);
     let pin: ReleasePin;
     try {
       if (shown.status !== 0) throw new Error(shown.stderr.trim());

@@ -15,6 +15,7 @@ import { checkSecondCopy, type ReleaseKeys } from './keys.js';
 import { firstUses, type NonceLedger } from './nonces.js';
 import { extractFromComment, isCodeGateWaiver, parse, type SignedText } from './record.js';
 import { RECORD_NAMESPACE } from './sign.js';
+import { GIT_OFF } from '../git/off.js';
 
 export type FailureKind = 'missing' | 'tampering' | 'replay' | 'stale' | 'rotation-pending';
 export interface Failure {
@@ -149,9 +150,13 @@ export function matchFields(record: ApprovalRecord, expected: Expected): Failure
 /** `spec.md` blob on a branch, the value a spec approval binds (research R4). */
 export function specBlobSha(repo: string, branch: string, featureDir: string): string {
   const path = `${featureDir.replace(/\/?$/, '/')}spec.md`;
-  const result = spawnSync('git', ['-C', repo, 'rev-parse', '--verify', `${branch}:${path}`], {
-    encoding: 'utf8',
-  });
+  const result = spawnSync(
+    'git',
+    [...GIT_OFF, '-C', repo, 'rev-parse', '--verify', `${branch}:${path}`],
+    {
+      encoding: 'utf8',
+    },
+  );
   if (result.status !== 0) throw new Error(`no ${path} on ${branch}`);
   return result.stdout.trim();
 }
