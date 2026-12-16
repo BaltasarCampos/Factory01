@@ -132,6 +132,7 @@ function setup(options: Setup = {}) {
   // The laptop's own key lists (`factory keygen`), which release tags must verify against.
   writeFileSync(join(home, '.factory', 'allowed_signers'), `${owner.allowedSignersLine}\n`);
   writeFileSync(join(home, '.factory', 'revoked_keys'), '');
+  writeFileSync(join(home, '.factory', 'claude-token'), 'sk-ant-oat01-test\n', { mode: 0o600 });
   const local = new FakeLauncher('local', home);
   /** A real local launcher against this release manifest; sessions are recorded, not run. */
   const sessions: { args: readonly string[]; cwd: string }[] = [];
@@ -466,6 +467,23 @@ describe('local sessions wait for the guards (slice 28)', { timeout: 60_000 }, (
       expect(t.inbox()[0]?.body).toMatch(/urgency=info kind=session-failed/);
     },
   );
+
+  it('a refused token gives one alert over two passes, and no second session', async () => {
+    const role = { '.claude/agents/spec.md': '---\nname: spec\nmodel: sonnet\n---\nSpec.\n' };
+    const t = setup({ settings: HOOKED_SETTINGS, mainFiles: role });
+    const manifest = manifestOf({ '.claude/settings.json': HOOKED_SETTINGS, ...role });
+    const assistants = [{ type: 'assistant', error: 'authentication_failed', message: {} }];
+    const result = { is_error: true, api_error_status: 401 };
+    const local = t.realLocal(manifest, { assistants, result });
+
+    const first = await t.cli(['dispatch'], { launchers: { local } });
+    const second = await t.cli(['dispatch'], { launchers: { local } });
+
+    for (const r of [first, second]) expect(r.stdout).toMatch(/Claude Code refused the token/);
+    expect(t.sessions.filter((s) => s.args[0] === '-p')).toHaveLength(1);
+    expect(t.inbox()).toHaveLength(1);
+    expect(t.inbox()[0]?.body).toMatch(/urgency=info kind=claude-token/);
+  });
 
   it('a session that reached its turn cap is a failure with one info session-capped alert', async () => {
     const role = { '.claude/agents/spec.md': '---\nname: spec\nmodel: sonnet\n---\nSpec.\n' };

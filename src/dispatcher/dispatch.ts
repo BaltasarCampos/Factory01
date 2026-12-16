@@ -65,6 +65,7 @@ import {
 } from './branch.js';
 import { itemOf, type HistoryAudit } from './history-audit.js';
 import { selectLauncher } from './launcher/select.js';
+import { LOGIN_KIND } from './launcher/login.js';
 import {
   LaunchRefused,
   SessionCapped,
@@ -575,7 +576,9 @@ export async function dispatchOnce(ctx: DispatchContext): Promise<PassResult> {
   const availability = await launcher.available(ctx.projectDir);
   if (!availability.ok)
     return refuse(
-      `the ${launcher.mode} launcher is unavailable: ${availability.reason}`,
+      availability.kind === LOGIN_KIND
+        ? availability.reason
+        : `the ${launcher.mode} launcher is unavailable: ${availability.reason}`,
       availability.urgent,
       availability.kind,
     );
@@ -744,9 +747,14 @@ async function startSession(pass: Pass, target: Target): Promise<PassResult | un
         (unfiled === undefined
           ? ''
           : `; ${unrecorded === undefined ? 'its outcome is recorded, but ' : ''}${visible(unfiled.message)}`);
-      const text = `a ${role} session for ${repo}#${String(item.issue.number)} failed: ${err.message}; nothing of it is pushed${lost}`;
+      // A refused login is every item's: it reads as the refusal each later pass gives, so the
+      // two are one alert.
+      const text = err.refusedLogin
+        ? `no session started for ${repo}: ${err.message}${lost}`
+        : `a ${role} session for ${repo}#${String(item.issue.number)} failed: ${err.message}; nothing of it is pushed${lost}`;
       const urgency = err.urgent ? 'urgent' : 'info';
-      const kind = err instanceof SessionCapped ? 'session-capped' : 'session-failed';
+      const failed = err instanceof SessionCapped ? 'session-capped' : 'session-failed';
+      const kind = err.refusedLogin ? LOGIN_KIND : failed;
       await alertOnce({ urgency, kind, text });
       if (unrecorded !== undefined) throw unrecorded;
       if (unfiled !== undefined) throw unfiled;

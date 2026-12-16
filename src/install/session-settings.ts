@@ -25,7 +25,7 @@ import { deniedTools, MCP_TOOLS, type Settings } from './settings.js';
 
 export type SessionSettings = Omit<Settings, 'permissions'> &
   Omit<SandboxSettings, 'permissions'> & {
-    permissions: Settings['permissions'];
+    permissions: Settings['permissions'] & { blockWritesOutsideWorkingDirectories: true };
     claudeMdExcludes: string[];
     autoMemoryEnabled: false;
     pluginConfigs: typeof INSTRUCTIONS;
@@ -123,6 +123,8 @@ export function renderSessionSettings(policy: Policy, input: SessionInput): Sess
       allow: [...new Set(allow)],
       deny: [...new Set([...base.deny, ...deny])],
       blockReadsOutsideWorkingDirectories: true,
+      // Claude Code's own file tools write only inside the clone (2.1.314 and later).
+      blockWritesOutsideWorkingDirectories: true,
     },
     claudeMdExcludes: [
       ...above(paths.clone),

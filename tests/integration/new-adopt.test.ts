@@ -512,6 +512,8 @@ function laptop({
   copyFileSync(ownerKeys.privateKey, ownerKeyPath(home));
   chmodSync(ownerKeyPath(home), 0o600);
   writeFileSync(join(home, '.factory', 'allowed_signers'), `${ownerKeys.allowedSignersLine}\n`);
+  // The sessions' login, which the default local launcher asks for first.
+  writeFileSync(join(home, '.factory', 'claude-token'), 'sk-ant-oat01-test\n', { mode: 0o600 });
   const bin = join(root, 'bin');
   writeTree(bin, { specify: SPECIFY });
   chmodSync(join(bin, 'specify'), 0o755);

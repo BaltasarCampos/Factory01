@@ -4,10 +4,12 @@ import {
   chmodSync,
   cpSync,
   existsSync,
+  lstatSync,
   readdirSync,
   mkdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -60,6 +62,7 @@ import { parseAlert } from '../../src/notify/inbox.js';
 import type { SessionSettings } from '../../src/install/session-settings.js';
 import type { GuardrailManifest, ReleasePin } from '../../src/model/types.js';
 import { ReleaseTagError } from '../../src/release/tag.js';
+import { under } from '../../src/install/sandbox.js';
 import { readState, seedState } from '../helpers/fake-gh.js';
 import { gitEnv, makeRepo, runGit } from '../helpers/git-repo.js';
 import {
@@ -174,6 +177,13 @@ const GUARDED = {
 /** The project's gh token, which only roles with `gh` in their shell get. */
 const TOKEN = `github_pat_${'1'.repeat(22)}_${'a'.repeat(59)}`;
 const tokenFile = (home: string) => join(home, '.factory', 'tokens', 'owner', 'project');
+/** The sessions' own login, a `claude setup-token` in shape, and where the Owner saves it. */
+const LOGIN = `sk-ant-oat01-${'s'.repeat(40)}`;
+const loginFile = (home: string) => join(home, '.factory', 'claude-token');
+const saveLogin = (home: string, text = `${LOGIN}\n`) => {
+  mkdirSync(join(home, '.factory'), { recursive: true });
+  writeFileSync(loginFile(home), text, { mode: 0o600 });
+};
 /** The session's record, as the launcher wrote it. */
 const recordOf = (home: string, id = FIRST) =>
   JSON.parse(
@@ -233,6 +243,7 @@ function setup(
     mkdirSync(dirname(tokenFile(home)), { recursive: true });
     writeFileSync(tokenFile(home), `${options.token ?? TOKEN}\n`, { mode: 0o600 });
   }
+  saveLogin(home);
   const runner = fakeRunner();
   const launcher = new LocalLauncher({
     ...{
@@ -701,7 +712,8 @@ describe('LocalLauncher (research R8, R9)', () => {
     await t.launch(REQUEST);
     const [launch] = t.sessions();
     const id = launchedId(launch?.args ?? []) ?? '';
-    const spawned = launch?.env ?? {};
+    const { CLAUDE_CODE_OAUTH_TOKEN: login, ...spawned } = launch?.env ?? {};
+    expect(login).toBe(LOGIN);
     const clone = work(t.home, '42-add-login', id);
 
     const shape = t.launcher.sessionShape({ project: t.repo.path, ...REQUEST }, clone, 'sonnet');
@@ -809,6 +821,7 @@ describe('LocalLauncher (research R8, R9)', () => {
         .concat(['npm_config_yes', 'npm_config_ignore_scripts'])
         .concat(['CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR', 'BASH_MAX_TIMEOUT_MS'])
         .concat(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_DISABLE_CRON', 'DISABLE_UPDATES'])
+        .concat(['CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR'])
         .concat(['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'])
         .concat(['GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1'])
         .sort(),
@@ -986,8 +999,10 @@ describe('LocalLauncher (research R8, R9)', () => {
   it('checks Claude Code as the session would run it, before launch', async () => {
     const t = setup();
     await t.launch(REQUEST);
-    // The same claude the session runs: found on the session's own PATH, with its environment.
-    expect(t.versions()[0]?.env).toEqual(t.sessions()[0]?.env);
+    // The same claude the session runs: found on the session's own PATH, with its environment, but
+    // for the login, which the session's spawn alone gets.
+    const session = { ...t.sessions()[0]?.env, CLAUDE_CODE_OAUTH_TOKEN: undefined };
+    expect(t.versions()[0]?.env).toEqual(session);
   });
 
   // One pinned version: every behaviour the guards rely on is checked against it (deferred (164)).
@@ -1513,7 +1528,9 @@ describe('LocalLauncher (research R8, R9)', () => {
     const shells = runner.calls.filter((call) => call.program === 'bash');
     expect(shells.map((call) => call.args[0])).toEqual(['-lc', '-ic']);
     const session = runner.calls.find((call) => call.args[0] === '-p');
-    for (const call of shells) expect(call.env).toEqual(session?.env);
+    // But for the login, which no startup file of the Owner's runs with.
+    for (const call of shells)
+      expect(call.env).toEqual({ ...session?.env, CLAUDE_CODE_OAUTH_TOKEN: undefined });
     // A shell that cannot run is an error, never a pass.
     const broken: Runner = (program, args, options) =>
       program === 'bash'
@@ -3456,5 +3473,212 @@ describe('factory run loop (FR-005)', () => {
       passes: 3,
       reason: 'pass cap of 3 reached',
     });
+  });
+});
+
+describe("the session's login and config folder (T061, Owner decision 2026-12-16)", () => {
+  /** A stream as claude's documentation gives a refused login, then `result`. */
+  const answered = (error: string | undefined, result: Record<string, unknown>) =>
+    fakeRunner(0, (args) =>
+      sessionStream(args, {
+        assistants: [{ type: 'assistant', ...(error && { error }), message: { content: [] } }],
+        result,
+      }),
+    );
+  const REFUSED = { is_error: true, api_error_status: 401 };
+
+  it.each<[string, (file: string) => void, RegExp]>([
+    [
+      'missing',
+      (file) => {
+        rmSync(file);
+      },
+      /is not there/,
+    ],
+    [
+      'a symlink to a good one',
+      (file) => {
+        renameSync(file, `${file}.real`);
+        symlinkSync(`${file}.real`, file);
+      },
+      /is a symlink/,
+    ],
+    [
+      'a folder',
+      (file) => {
+        rmSync(file);
+        mkdirSync(file, { mode: 0o600 });
+      },
+      /is not a regular file/,
+    ],
+    [
+      'readable by others',
+      (file) => {
+        chmodSync(file, 0o644);
+      },
+      /has mode 0644, not 0600/,
+    ],
+    [
+      'read-only',
+      (file) => {
+        chmodSync(file, 0o400);
+      },
+      /has mode 0400, not 0600/,
+    ],
+    [
+      'empty',
+      (file) => {
+        writeFileSync(file, '\n');
+      },
+      /does not hold one token alone/,
+    ],
+    [
+      'two lines',
+      (file) => {
+        writeFileSync(file, 'a\nb\n');
+      },
+      /does not hold one token alone/,
+    ],
+  ])('refuses to launch when the token file is %s', async (_name, spoil, why) => {
+    const t = setup();
+    spoil(loginFile(t.home));
+
+    const refused = t.launch(REQUEST);
+
+    await expect(refused).rejects.toThrow(LaunchRefused);
+    await expect(refused).rejects.toThrow(why);
+    await expect(refused).rejects.toThrow(/claude setup-token/);
+    await expect(refused).rejects.toThrow(loginFile(t.home));
+    // Before any work: no session folder, no clone, and `available()` says the same.
+    expect([t.sessions(), existsSync(join(t.home, 'factory-work'))]).toEqual([[], false]);
+    expect(existsSync(join(t.home, '.factory', 'sessions'))).toBe(false);
+    const availability = await t.available();
+    expect(availability).toMatchObject({ ok: false, urgent: false });
+    expect(availability).not.toHaveProperty('kind');
+    expect((availability as { reason: string }).reason).toMatch(why);
+  });
+
+  it("refuses a token file that is not the Owner's", async () => {
+    const t = setup();
+    const uid = vi
+      .spyOn(process as { getuid: () => number }, 'getuid')
+      .mockReturnValue((process.getuid?.() ?? 0) + 1);
+    try {
+      await expect(t.launch(REQUEST)).rejects.toThrow(/is not yours/);
+    } finally {
+      uid.mockRestore();
+    }
+  });
+
+  it('never reads a refusal note it cannot read as no note', async () => {
+    const t = setup();
+    mkdirSync(join(t.home, '.factory', 'claude-token-refused'));
+
+    await expect(t.launch(REQUEST)).rejects.toThrow(/claude-token-refused cannot be read/);
+    expect(t.sessions()).toEqual([]);
+  });
+
+  it("gives the token to claude's spawn alone, and writes it nowhere", async () => {
+    const owners = { CLAUDE_CODE_OAUTH_TOKEN: 'owners', CLAUDE_CONFIG_DIR: '/owners' };
+    const runner = fakeRunner();
+    const t = setup({ run: runner.run, env: { ...gitEnv, ...owners } });
+
+    await t.launch(REQUEST);
+
+    for (const call of runner.calls)
+      expect(call.env.CLAUDE_CODE_OAUTH_TOKEN, call.args.join(' ')).toBe(
+        call.args[0] === '-p' ? LOGIN : undefined,
+      );
+    const holding = [join(t.home, '.factory'), join(t.home, 'factory-work')].flatMap((root) =>
+      readdirSync(root, { recursive: true, encoding: 'utf8' })
+        .map((name) => join(root, name))
+        .filter((path) => lstatSync(path).isFile() && readFileSync(path).includes(LOGIN)),
+    );
+    expect(holding).toEqual([loginFile(t.home)]);
+  });
+
+  it('gives each session an empty config folder of its own, out of its reach', async () => {
+    const runner = fakeRunner();
+    const t = setup({ run: runner.run });
+
+    await t.launch(REQUEST);
+    await t.launch(REQUEST);
+
+    const spawned = runner.calls.filter((c) => c.args[0] === '-p');
+    const folders = spawned.map((c) => c.env.CLAUDE_CONFIG_DIR ?? '');
+    expect(new Set(folders).size).toBe(2);
+    const folder = folders[0] ?? '';
+    const home = realpathSync(t.home);
+    expect(folder).toBe(join(home, '.factory', 'sessions', FIRST, 'config'));
+    expect([statSync(folder).mode & 0o777, readdirSync(folder)]).toEqual([0o700, []]);
+    const settings = JSON.parse(
+      readFileSync(sessionFiles(t.home).settings, 'utf8'),
+    ) as SessionSettings;
+    const { denyRead, allowRead, allowWrite } = settings.sandbox.filesystem;
+    // The shell: all of home is unread, and nothing opened holds the folder or lies in it.
+    expect(denyRead).toContain('~/');
+    for (const open of [...allowRead, ...allowWrite])
+      expect([under(folder, open), under(open, folder)], open).toEqual([false, false]);
+    // The file tools: ~/.factory is unread, and no edit is allowed outside the clone.
+    expect(settings.permissions.deny).toContain('Read(~/.factory/**)');
+    for (const rule of settings.permissions.allow.filter((r) => r.startsWith('Edit(')))
+      expect(rule.startsWith(`Edit(/${spawned[0]?.cwd ?? ''}/`), rule).toBe(true);
+    expect(settings.permissions.blockWritesOutsideWorkingDirectories).toBe(true);
+  });
+
+  it.each([
+    ['an assistant error and a 401', 'authentication_failed', REFUSED],
+    ['an assistant error alone', 'oauth_org_not_allowed', { is_error: true }],
+    ['a 401 alone', undefined, REFUSED],
+  ])(
+    'launches nothing more once claude refuses the token (%s), until the file changes',
+    async (_name, error, result) => {
+      const runner = answered(error, result);
+      const t = setup({ run: runner.run });
+
+      const failed = (await t.launch(REQUEST).catch((e: unknown) => e)) as SessionFailed;
+
+      expect(failed).toBeInstanceOf(SessionFailed);
+      expect(failed).toMatchObject({ refusedLogin: true, urgent: false });
+      expect(failed.message).toMatch(/Claude Code refused the token in .*claude setup-token/);
+      // The same words from every later launch and check: one alert, and no session.
+      await expect(t.launch(REQUEST)).rejects.toThrow(
+        `no local session started: ${failed.message}`,
+      );
+      expect(await t.available()).toEqual({
+        ...{ ok: false, urgent: false, kind: 'claude-token' },
+        reason: failed.message,
+      });
+      expect(runner.calls.filter((c) => c.args[0] === '-p')).toHaveLength(1);
+      const note = readFileSync(join(t.home, '.factory', 'claude-token-refused'), 'utf8');
+      expect(note).not.toContain('sk-ant');
+      saveLogin(t.home, `${LOGIN}new\n`);
+      await expect(t.available()).resolves.toEqual({ ok: true });
+      await expect(t.launch(REQUEST)).rejects.toMatchObject({ refusedLogin: true });
+      expect(runner.calls.filter((c) => c.args[0] === '-p')).toHaveLength(2);
+    },
+  );
+
+  it.each([
+    ['another API error', 'server_error', { is_error: true, api_error_status: 500 }],
+    ['a success after a refused subagent', 'authentication_failed', {}],
+  ])('keeps the token after %s', async (_name, error, result) => {
+    const runner = answered(error, result);
+    const t = setup({ run: runner.run });
+
+    await t.launch(REQUEST).catch(() => undefined);
+
+    await expect(t.available()).resolves.toEqual({ ok: true });
+    expect(existsSync(join(t.home, '.factory', 'claude-token-refused'))).toBe(false);
+  });
+
+  it('never passes the token on in a failure that quotes claude', async () => {
+    const run: Runner = (program, args, options) =>
+      args[0] === '-p'
+        ? Promise.resolve(sessionRun(args, echo(args), options, 1, `bad token ${LOGIN}`))
+        : fakeRunner().run(program, args, options);
+    const t = setup({ run });
+
+    await expect(t.launch(REQUEST)).rejects.toThrow(/bad token \[REDACTED\]/);
   });
 });
