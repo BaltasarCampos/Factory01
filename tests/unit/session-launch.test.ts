@@ -1033,6 +1033,8 @@ describe('LocalLauncher (research R8, R9)', () => {
     ['', 'Claude.MD'],
     ['factory-work', 'claude.local.md'],
     ['factory-work/owner', 'CLAUDE.LOCAL.MD'],
+    ['', 'AGENTS.md'],
+    ['factory-work', 'Agents.MD'],
   ])(
     'refuses, urgent, a launch with %j/%s above the clone, which Claude Code would load',
     async (folder, name) => {
@@ -1052,6 +1054,7 @@ describe('LocalLauncher (research R8, R9)', () => {
     ['factory-work/.claude/CLAUDE.md', 'factory-work/.claude/CLAUDE.md'],
     ['factory-work/owner/.claude/rules/style.md', 'factory-work/owner/.claude/rules'],
     ['factory-work/.claude/CLAUDE.local.md', 'factory-work/.claude/CLAUDE.local.md'],
+    ['factory-work/.claude/Agents.md', 'factory-work/.claude/Agents.md'],
   ])(
     "refuses, urgent, a launch with an ancestor's %s, which Claude Code would load",
     async (file, named) => {

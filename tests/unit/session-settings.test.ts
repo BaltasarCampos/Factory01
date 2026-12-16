@@ -184,7 +184,7 @@ describe('the per-session settings (T061, T082)', () => {
     expect(render('builder').permissions.blockReadsOutsideWorkingDirectories).toBe(true);
   });
 
-  it('keeps out every CLAUDE.md above the clone up to /, the Owner’s own and any under node_modules', () => {
+  it('keeps out every CLAUDE.md and AGENTS.md above the clone up to /, the Owner’s own and any under node_modules', () => {
     const above = [
       `${HOME}/factory-work/owner/project`,
       `${HOME}/factory-work/owner`,
@@ -194,7 +194,9 @@ describe('the per-session settings (T061, T082)', () => {
       '',
     ];
     expect(render('builder').claudeMdExcludes).toEqual([
-      ...above.flatMap((dir) => [`${dir}/CLAUDE.md`, `${dir}/CLAUDE.local.md`]),
+      ...above.flatMap((dir) =>
+        ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md'].map((f) => `${dir}/${f}`),
+      ),
       `${HOME}/.claude/CLAUDE.md`,
       `${HOME}/.claude/CLAUDE.local.md`,
       `${HOME}/.claude/rules/**`,

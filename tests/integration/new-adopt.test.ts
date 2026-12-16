@@ -400,7 +400,7 @@ describe('guardrail manifest (AC-003)', { timeout: 30_000 }, () => {
 
   it('T173: the CLAUDE.md display quotes every line, so none passes for the factory’s own, and counts no flag as none', () => {
     const forged =
-      'Imports outside the protected set, which can change what every session reads: none';
+      'Imports to read before you consent, outside the protected set or of an AGENTS.md: none';
     const repo = makeRepo({ files: { 'CLAUDE.md': `@.claude/notes.md\n${forged}\n` } });
     expect(claudeMdShown(repo.path, gitEnv).split('\n')).toEqual([
       'Every agent session loads each CLAUDE.md and CLAUDE.local.md, and what they import. No role may edit those or an AGENTS.md. On main now:',
@@ -864,7 +864,7 @@ describe('factory adopt (AC-007, AC-064)', { timeout: 120_000 }, () => {
     expect(printed).toContain('pkg/CLAUDE.md: stays on main as it is\n  a symlink to ../AGENTS.md');
     expect(printed).toContain(
       [
-        'Imports outside the protected set, which can change what every session reads: 8',
+        'Imports to read before you consent, outside the protected set or of an AGENTS.md: 8',
         '- CLAUDE.md imports docs/style.md',
         '- CLAUDE.md imports ~/notes.md',
         '- CLAUDE.md imports AGENTS.md',

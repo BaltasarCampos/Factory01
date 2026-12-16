@@ -31,7 +31,10 @@ export type SessionSettings = Omit<Settings, 'permissions'> &
     pluginConfigs: typeof INSTRUCTIONS;
   };
 
-/** Claude Code reads `AGENTS.md` too where no `CLAUDE.md` is, from 2.1.277: never in a session. */
+/**
+ * Claude Code reads `AGENTS.md` too where no `CLAUDE.md` is, from 2.1.277. With this it is expected
+ * to read none in a session, until T061's (124) probe records it.
+ */
 const INSTRUCTIONS = {
   'cc-plugin-agents-md@builtin': { options: { instructionFiles: 'claude-md' } },
 } as const;
@@ -71,12 +74,12 @@ function writable(policy: Policy, { role, feature, files }: SessionInput): strin
   });
 }
 
-/** `CLAUDE.md` and `CLAUDE.local.md` of every folder above the clone, up to `/`. */
+/** `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` of every folder above the clone, up to `/`. */
 function above(clone: string): string[] {
   const out: string[] = [];
   for (let dir = dirname(clone); ; dir = dirname(dir)) {
     const at = dir === '/' ? '' : dir;
-    out.push(`${at}/CLAUDE.md`, `${at}/CLAUDE.local.md`);
+    out.push(`${at}/CLAUDE.md`, `${at}/CLAUDE.local.md`, `${at}/AGENTS.md`);
     if (dir === '/') return out;
   }
 }

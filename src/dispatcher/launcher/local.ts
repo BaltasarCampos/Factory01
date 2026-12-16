@@ -534,10 +534,14 @@ function sessionPath(path: string | undefined, outside: readonly string[]): stri
   return [...new Set(folders)].join(':');
 }
 
-/** `CLAUDE.md` and `CLAUDE.local.md` in any letter case, as a disk that ignores case reads them. */
-const MEMORY = /^claude(\.local)?\.md$/i;
-/** What Claude Code loads from a `.claude` folder above where it runs, in any letter case. */
-const RULES = /^(claude(\.local)?\.md|rules)$/i;
+/**
+ * The instruction files, in any letter case, as a disk that ignores case reads them. AGENTS.md too:
+ * the setting that keeps it out of sessions is not yet probed (T061 (124)).
+ */
+const MEMORY = /^(claude(\.local)?|agents)\.md$/i;
+const MEMORY_NAMES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md'];
+/** What Claude Code may load from a `.claude` folder above where it runs, in any letter case. */
+const RULES = /^((claude(\.local)?|agents)\.md|rules)$/i;
 
 const errno = (error: unknown) => (error as NodeJS.ErrnoException).code;
 
@@ -745,22 +749,18 @@ function namesIn(dir: string, match: RegExp, exact: readonly string[]): string[]
 }
 
 /**
- * The memory files Claude Code would load from every folder above `clone`, up to `/`: each one's
- * `CLAUDE.md` and `CLAUDE.local.md`, and those and `rules/` in its `.claude` but home's,
+ * The instruction files Claude Code would load from every folder above `clone`, up to `/`: each
+ * one's `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`, and those and `rules/` in its `.claude` but home's,
  * which the per-session settings' `claudeMdExcludes` keep out (T061). A test's `stop` ends the
  * walk after that folder, so nothing above the test's own tree decides the row.
  */
 function memoryAbove(clone: string, home: string, stop?: string): string[] {
   const found: string[] = [];
   for (let dir = dirname(clone); ; dir = dirname(dir)) {
-    found.push(...namesIn(dir, MEMORY, ['CLAUDE.md', 'CLAUDE.local.md']).map((n) => join(dir, n)));
+    found.push(...namesIn(dir, MEMORY, MEMORY_NAMES).map((n) => join(dir, n)));
     const claude = join(dir, '.claude');
     if (dir !== home)
-      found.push(
-        ...namesIn(claude, RULES, ['CLAUDE.md', 'CLAUDE.local.md', 'rules']).map((n) =>
-          join(claude, n),
-        ),
-      );
+      found.push(...namesIn(claude, RULES, [...MEMORY_NAMES, 'rules']).map((n) => join(claude, n)));
     if (dir === '/' || dir === stop) return found;
   }
 }
