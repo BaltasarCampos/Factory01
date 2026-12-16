@@ -34,7 +34,7 @@ on the code before the change and passes after it.
   carry the same ID. Test files go under the release's test-path patterns.
 - No task may touch guardrail files (`.claude/`, `.mcp.json`, hooks, `.github/workflows/`,
   `.factory/config`, `.factory/brief.md`, all of `.specify/` with the constitution, lockfile
-  policy, and every `.gitattributes`, `.gitmodules`, `CLAUDE.md` and `CLAUDE.local.md`);
+  policy, and every `.gitattributes`, `.gitmodules`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`);
   `factory merge` refuses any item pull request that does. No task lists
   `events.jsonl` or `.station.json`, which only the hooks and the dispatcher write.
 - Each task fits one fresh session. A session that nears its context limit, or compacts once,

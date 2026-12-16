@@ -238,10 +238,11 @@ describe('the release’s templates and this repository’s overrides (T173)', (
   });
 
   it.each(['plan-template.md', 'tasks-template.md'])(
-    '%s names the protected set: all of .specify/, the brief, CLAUDE.md and CLAUDE.local.md',
+    '%s names the protected set: all of .specify/, the brief, CLAUDE.md and AGENTS.md among it',
     (name) => {
       const text = template(name).replace(/\s+/g, ' ');
-      for (const path of ['all of `.specify/`', '`.factory/brief.md`', '`CLAUDE.local.md`'])
+      const names = ['`CLAUDE.local.md`', '`AGENTS.md`'];
+      for (const path of ['all of `.specify/`', '`.factory/brief.md`', ...names])
         expect(text).toContain(path);
       expect(text).not.toContain('`.specify/memory/constitution.md`, lockfile');
     },
