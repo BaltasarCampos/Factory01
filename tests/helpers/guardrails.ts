@@ -44,7 +44,7 @@ export function sessionStream(args: readonly string[], change: StreamChange = {}
     ...{ type: 'system', subtype: 'init', session_id: at('--session-id') },
     tools: sessionTools(at('--agent') as RoleName),
     mcp_servers: [{ name: 'factory', status: 'connected' }],
-    ...{ permissionMode: 'dontAsk', model, claude_code_version: '2.1.309' },
+    ...{ permissionMode: 'dontAsk', model, claude_code_version: '2.1.348' },
     ...change.init,
   };
   const result = {

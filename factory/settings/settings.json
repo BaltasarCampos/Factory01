@@ -52,6 +52,7 @@
       "Edit(**/.gitmodules)",
       "Edit(**/CLAUDE.md)",
       "Edit(**/CLAUDE.local.md)",
+      "Edit(**/AGENTS.md)",
       "Edit(**/.station.json)",
       "Edit(**/events.jsonl)",
       "Edit(/.factory/events/**)",

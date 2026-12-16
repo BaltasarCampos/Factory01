@@ -1983,22 +1983,12 @@ export class LocalLauncher implements LocalSessionLauncher {
     }
   }
 
-  /**
-   * Claude Code as the session runs it: the version the release was probed on, 2.1.309, or later;
-   * 2.1.295 is only the floor for `onFailure: "block"`, and the guards rely on more (T082).
-   */
+  /** Claude Code as the session runs it: the pinned version and no other (deferred (164)). */
   private async claudeVersion(cwd: string, env: NodeJS.ProcessEnv) {
     const result = await this.checked('claude --version', 'claude', ['--version'], cwd, env);
-    const [major = 0, minor = 0, patch = 0] = (/^(\d+)\.(\d+)\.(\d+)/.exec(result.stdout) ?? [])
-      .slice(1)
-      .map(Number);
-    const [floorMajor = 0, floorMinor = 0, floorPatch = 0] =
-      CLAUDE_CODE_VERSION.split('.').map(Number);
-    const old =
-      major * 1e8 + minor * 1e4 + patch < floorMajor * 1e8 + floorMinor * 1e4 + floorPatch;
-    if (result.status !== 0 || old)
+    if (result.status !== 0 || result.stdout.split(' ')[0]?.trim() !== CLAUDE_CODE_VERSION)
       throw new LaunchRefused(
-        `no local session started: the session's claude reports ${JSON.stringify(visible(result.stdout.trim()))}; local sessions need Claude Code ${CLAUDE_CODE_VERSION} or later`,
+        `no local session started: the session's claude reports ${JSON.stringify(visible(result.stdout.trim()))}; local sessions run Claude Code ${CLAUDE_CODE_VERSION} alone, so install that version, or move the factory's pin`,
       );
   }
 
@@ -2140,6 +2130,9 @@ export class LocalLauncher implements LocalSessionLauncher {
       // No cron: probe-122b (5) records whether a scheduled_tasks.json planted in the clone fires
       // with this unset and not with it set (T061 (122)).
       CLAUDE_CODE_DISABLE_CRON: '1',
+      // claude never updates itself from the pinned version: every way to update, not the
+      // background check alone, which is all DISABLE_AUTOUPDATER stops.
+      DISABLE_UPDATES: '1',
       // claude's own git runs no hook and no fsmonitor command a session planted in the clone.
       ...{ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.hooksPath' },
       ...{ GIT_CONFIG_VALUE_0: '/dev/null', GIT_CONFIG_KEY_1: 'core.fsmonitor' },

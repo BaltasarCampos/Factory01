@@ -903,6 +903,8 @@ describe('the path guard: each role writes only its own files, inside the clone 
     ['define', 'specs/12-x/events.jsonl', /^protected: /],
     ['define', '.factory/events/a.jsonl', /^protected: /],
     ['define', 'docs/Claude.MD', /^protected: /],
+    ['builder', 'AGENTS.md', /^protected: /],
+    ['define', 'docs/agents.MD', /^protected: /],
     ['define', '.specify/memory/constitution.md', /^protected: /],
     ['define', '.git/config', /^protected: /],
     ['define', '.env', /protected: .*\(\*\*\/\.env\*\)/],

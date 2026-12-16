@@ -1,20 +1,16 @@
 <!--
 Sync Impact Report
 ==================
-Version change: 2.7.0 → 2.7.1
-Bump rationale: PATCH. Wording that matches the factory as built (Owner decision 2026-10-23,
-from the T124 probe and slice 26d). No principle is removed and no gate is relaxed.
+Version change: 2.7.1 → 2.8.0
+Bump rationale: MINOR. The guardrail list grows by one file name (Owner decision 2026-12-15,
+from probe-122b). No principle is removed and no gate is relaxed.
 Modified principles:
-  - VI. Traceable and Observable Work: the factory's hooks record each session and no agent
-    writes the log; the log no longer feeds retries, which the dispatcher counts from the gate
-    failures it sees itself
-  - VII. Bounded Autonomy and Safe Operations: the guardrail list names all of `.specify/` with
-    the constitution, every `CLAUDE.md` and `CLAUDE.local.md`, and `.factory/brief.md`, which
-    only Define's pull request may change
+  - VII. Bounded Autonomy and Safe Operations: every `AGENTS.md` is a guardrail file beside
+    every `CLAUDE.md` and `CLAUDE.local.md`, since Claude Code can read it as instructions
 Modified sections: none
 Added sections: none
 Removed sections: none
-Templates: none changed by this amendment.
+Templates: the plan and tasks templates name `AGENTS.md` in their protected lists.
 Source design: "Software Factory — Design v1.8", 2026-10-05.
 Deferred TODOs: token budgets per role, retry count, security fix targets and metric targets
 are set from shadow-mode data (specification §17). Phase 0 confirms how Spec Kit is told which
@@ -168,8 +164,8 @@ usage records are what make that approval informed rather than blind.
   and hooks. No role may both write and approve a change.
 - Guardrail files—`.claude/`, `.mcp.json`, hooks, `.github/workflows/`, `.factory/config`,
   `.factory/brief.md`, all of `.specify/` with the constitution, the lockfile policy, and every
-  `.gitattributes`, `.gitmodules`, `CLAUDE.md` and `CLAUDE.local.md`—MUST NOT be installed or
-  edited by any agent role, except `.factory/brief.md`, which only Define's pull request may
+  `.gitattributes`, `.gitmodules`, `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`—MUST NOT be
+  installed or edited by any agent role, except `.factory/brief.md`, which only Define's pull request may
   change. Only the factory tool changes them: `factory new` and `factory adopt` install them
   from the pinned factory release, and `factory upgrade` updates them through a
   `factory/upgrade-<tag>` pull request. Agents MAY only propose changes to them as pull
@@ -413,4 +409,4 @@ form.
 - **Periodic review**: The Owner reviews this constitution, usage records, and escaped defects
   at least quarterly and amends where the rules no longer serve the product.
   
-**Version**: 2.7.1 | **Ratified**: 2026-09-30 | **Last Amended**: 2026-10-23
+**Version**: 2.8.0 | **Ratified**: 2026-09-30 | **Last Amended**: 2026-12-16

@@ -364,6 +364,9 @@ describe('guardrail manifest (AC-003)', { timeout: 30_000 }, () => {
   });
 
   it('T173: the import scan errs toward flagging', () => {
+    // Protected, so no role edits it, but the Owner has not read it: an import of it is flagged.
+    const agents = 'See @docs/Agents.MD and @AGENTS.md\n';
+    expect(importsOutside('CLAUDE.md', agents)).toEqual(['docs/Agents.MD', 'AGENTS.md']);
     // A code span becomes a space, so the `@` after it still starts an import.
     expect(importsOutside('CLAUDE.md', 'x`code`@AGENTS.md\n')).toEqual(['AGENTS.md']);
     // An `@` after any character no path holds, and none inside a word such as an address.
@@ -400,7 +403,7 @@ describe('guardrail manifest (AC-003)', { timeout: 30_000 }, () => {
       'Imports outside the protected set, which can change what every session reads: none';
     const repo = makeRepo({ files: { 'CLAUDE.md': `@.claude/notes.md\n${forged}\n` } });
     expect(claudeMdShown(repo.path, gitEnv).split('\n')).toEqual([
-      'Every agent session loads each CLAUDE.md and CLAUDE.local.md. On main now:',
+      'Every agent session loads each CLAUDE.md and CLAUDE.local.md, and what they import. No role may edit those or an AGENTS.md. On main now:',
       '',
       'CLAUDE.md: stays on main as it is',
       '│ @.claude/notes.md',
@@ -816,6 +819,7 @@ describe('factory adopt (AC-007, AC-064)', { timeout: 120_000 }, () => {
       ...{ 'src/app.ts': APP, '.gitattributes': ATTRIBUTES },
       ...{ 'CLAUDE.md': CLAUDE_MD, 'docs/Claude.local.md': '@../.claude/settings.json\n' },
       '.claude/CLAUDE.md': '@README.md\n',
+      'AGENTS.md': '# Agents\nRed \u001b[31m here\n',
     });
     mkdirSync(join(legacy, 'pkg'));
     symlinkSync('../AGENTS.md', join(legacy, 'pkg', 'CLAUDE.md'));
@@ -872,6 +876,16 @@ describe('factory adopt (AC-007, AC-064)', { timeout: 120_000 }, () => {
       ].join('\n'),
     );
     expect(printed.indexOf('CLAUDE.md')).toBeLessThan(
+      printed.indexOf('provider-managed cloud VMs'),
+    );
+  });
+
+  it('T125: shows AGENTS.md before asking, each line quoted and made visible', () => {
+    const printed = first.asked[0]?.printed ?? '';
+    expect(printed).toContain(
+      'AGENTS.md: stays on main as it is\n│ # Agents\n│ Red \\u{1b}[31m here\n',
+    );
+    expect(printed.indexOf('│ # Agents')).toBeLessThan(
       printed.indexOf('provider-managed cloud VMs'),
     );
   });

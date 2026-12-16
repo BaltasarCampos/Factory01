@@ -16,8 +16,8 @@ export interface GitSignOptions {
 
 /**
  * Signing settings given on the command line, which beats the repository's own config: an
- * agent that edited `.git/config` cannot swap the key or the signing program, or run a hook
- * while the Owner is typing the passphrase.
+ * agent that edited `.git/config` cannot swap the key or the signing program. `GIT_OFF`, first
+ * in the argv, keeps its hooks from running while the Owner is typing the passphrase.
  */
 function signingConfig(keyPath: string): string[] {
   return [

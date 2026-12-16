@@ -28,7 +28,13 @@ export type SessionSettings = Omit<Settings, 'permissions'> &
     permissions: Settings['permissions'];
     claudeMdExcludes: string[];
     autoMemoryEnabled: false;
+    pluginConfigs: typeof INSTRUCTIONS;
   };
+
+/** Claude Code reads `AGENTS.md` too where no `CLAUDE.md` is, from 2.1.277: never in a session. */
+const INSTRUCTIONS = {
+  'cc-plugin-agents-md@builtin': { options: { instructionFiles: 'claude-md' } },
+} as const;
 
 export interface SessionInput {
   role: RoleName;
@@ -125,5 +131,6 @@ export function renderSessionSettings(policy: Policy, input: SessionInput): Sess
     // No auto memory: notes a steered session saved would reach later sessions unguarded, and a
     // session loads only its CLAUDE.md, role, work item and input (constitution).
     autoMemoryEnabled: false,
+    pluginConfigs: INSTRUCTIONS,
   };
 }

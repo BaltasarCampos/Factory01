@@ -141,6 +141,7 @@ describe('the role permission table (T074, T081)', () => {
       ...['.claude/**', '.mcp.json', '.github/workflows/**', '.factory/config', '.specify/**'],
       ...['.factory/lockfile-policy', '**/.gitattributes', '**/.gitmodules', '**/CLAUDE.md'],
       ...['**/CLAUDE.local.md', '**/.station.json', '**/events.jsonl', '.factory/events/**'],
+      '**/AGENTS.md',
     ];
     for (const role of ROLES) {
       expect(deniedWrites(policy, role), role).toEqual(expect.arrayContaining(guardrails));

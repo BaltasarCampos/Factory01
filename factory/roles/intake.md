@@ -40,7 +40,7 @@ issue. You write no files and make no commits.
   `--add-label` and `--remove-label`.
 - Never touch guardrail files: `.claude/`, `.mcp.json`, `.github/workflows/`, all of `.specify/`,
   `.factory/config`, `.factory/brief.md`, `.factory/lockfile-policy`, and any `.gitattributes`,
-  `.gitmodules`, `CLAUDE.md` or `CLAUDE.local.md`.
+  `.gitmodules`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`.
 - Never add or remove an `owner:` or `state:` label, and never remove a `pause:` label. You
   may add one.
 - Never read `.env` files or anything under `~/.factory/`.

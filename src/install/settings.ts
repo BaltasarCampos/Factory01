@@ -12,8 +12,11 @@ import { RefusedError } from '../cli/env.js';
 import { deniedWrites, type Policy } from '../guard/policy.js';
 import { ROLES, type RoleName } from '../model/types.js';
 
-/** The version whose tool names the deny rules are checked against. */
-export const CLAUDE_CODE_VERSION = '2.1.309';
+/**
+ * The one Claude Code version factory sessions run (deferred (164)): the deny rules' tool names and
+ * the guards are checked against it, so the launcher refuses any other. The Owner moves it.
+ */
+export const CLAUDE_CODE_VERSION = '2.1.348';
 
 /**
  * Claude Code's built-in tools in that version, from its tools reference and the tools a session
