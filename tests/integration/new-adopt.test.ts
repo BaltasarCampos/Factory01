@@ -364,15 +364,16 @@ describe('guardrail manifest (AC-003)', { timeout: 30_000 }, () => {
   });
 
   it('T173: the import scan errs toward flagging', () => {
-    // AGENTS.md is frozen like CLAUDE.md, so importing it names a protected file.
-    expect(importsOutside('CLAUDE.md', 'See @docs/AGENTS.md\n')).toEqual([]);
+    // Protected, so no role edits it, but the Owner has not read it: an import of it is flagged.
+    const agents = 'See @docs/Agents.MD and @AGENTS.md\n';
+    expect(importsOutside('CLAUDE.md', agents)).toEqual(['docs/Agents.MD', 'AGENTS.md']);
     // A code span becomes a space, so the `@` after it still starts an import.
-    expect(importsOutside('CLAUDE.md', 'x`code`@NOTES.md\n')).toEqual(['NOTES.md']);
+    expect(importsOutside('CLAUDE.md', 'x`code`@AGENTS.md\n')).toEqual(['AGENTS.md']);
     // An `@` after any character no path holds, and none inside a word such as an address.
-    expect(importsOutside('CLAUDE.md', 'Read **@NOTES.md** and mail me@example.com\n')).toEqual([
-      'NOTES.md',
+    expect(importsOutside('CLAUDE.md', 'Read **@AGENTS.md** and mail me@example.com\n')).toEqual([
+      'AGENTS.md',
     ]);
-    expect(importsOutside('CLAUDE.md', 'Read _@NOTES.md_ and a1@b.md\n')).toEqual(['NOTES.md']);
+    expect(importsOutside('CLAUDE.md', 'Read _@AGENTS.md_ and a1@b.md\n')).toEqual(['AGENTS.md']);
     // The raw token counts too: `.factory/config.` is not the protected `.factory/config`.
     expect(importsOutside('CLAUDE.md', 'See @.factory/config.\n')).toEqual(['.factory/config.']);
     expect(importsOutside('CLAUDE.md', 'See @.factory/config, then\n')).toEqual([
@@ -402,7 +403,7 @@ describe('guardrail manifest (AC-003)', { timeout: 30_000 }, () => {
       'Imports outside the protected set, which can change what every session reads: none';
     const repo = makeRepo({ files: { 'CLAUDE.md': `@.claude/notes.md\n${forged}\n` } });
     expect(claudeMdShown(repo.path, gitEnv).split('\n')).toEqual([
-      'Every agent session loads each CLAUDE.md and CLAUDE.local.md. On main now:',
+      'Every agent session loads each CLAUDE.md and CLAUDE.local.md, and what they import. No role may edit those or an AGENTS.md. On main now:',
       '',
       'CLAUDE.md: stays on main as it is',
       '│ @.claude/notes.md',
@@ -796,7 +797,7 @@ describe('factory adopt (AC-007, AC-064)', { timeout: 120_000 }, () => {
     '# Legacy',
     '',
     'See @docs/style.md and @.specify/memory/constitution.md, and @~/notes.md.',
-    'Mail me@example.com. Run `@src/skip.md` as written, or **@NOTES.md**.',
+    'Mail me@example.com. Run `@src/skip.md` as written, or **@AGENTS.md**.',
     'Also @../../x, @/etc/hosts, @.factory/config. and @.factory/brief.md',
     '```sh',
     '@inside/fence.md',
@@ -818,9 +819,10 @@ describe('factory adopt (AC-007, AC-064)', { timeout: 120_000 }, () => {
       ...{ 'src/app.ts': APP, '.gitattributes': ATTRIBUTES },
       ...{ 'CLAUDE.md': CLAUDE_MD, 'docs/Claude.local.md': '@../.claude/settings.json\n' },
       '.claude/CLAUDE.md': '@README.md\n',
+      'AGENTS.md': '# Agents\nRed \u001b[31m here\n',
     });
     mkdirSync(join(legacy, 'pkg'));
-    symlinkSync('../NOTES.md', join(legacy, 'pkg', 'CLAUDE.md'));
+    symlinkSync('../AGENTS.md', join(legacy, 'pkg', 'CLAUDE.md'));
     runGit(legacy, ['add', '-A']);
     runGit(legacy, ['commit', '-q', '--no-gpg-sign', '-m', 'existing code']);
     runGit(legacy, ['push', '-q', 'origin', 'main']);
@@ -859,21 +861,31 @@ describe('factory adopt (AC-007, AC-064)', { timeout: 120_000 }, () => {
     expect(printed).toContain(
       'docs/Claude.local.md: stays on main as it is\n│ @../.claude/settings.json',
     );
-    expect(printed).toContain('pkg/CLAUDE.md: stays on main as it is\n  a symlink to ../NOTES.md');
+    expect(printed).toContain('pkg/CLAUDE.md: stays on main as it is\n  a symlink to ../AGENTS.md');
     expect(printed).toContain(
       [
         'Imports outside the protected set, which can change what every session reads: 8',
         '- CLAUDE.md imports docs/style.md',
         '- CLAUDE.md imports ~/notes.md',
-        '- CLAUDE.md imports NOTES.md',
+        '- CLAUDE.md imports AGENTS.md',
         '- CLAUDE.md imports ../../x',
         '- CLAUDE.md imports /etc/hosts',
         '- CLAUDE.md imports .factory/config.',
         '- CLAUDE.md imports .factory/brief.md',
-        '- pkg/CLAUDE.md links to ../NOTES.md',
+        '- pkg/CLAUDE.md links to ../AGENTS.md',
       ].join('\n'),
     );
     expect(printed.indexOf('CLAUDE.md')).toBeLessThan(
+      printed.indexOf('provider-managed cloud VMs'),
+    );
+  });
+
+  it('T125: shows AGENTS.md before asking, each line quoted and made visible', () => {
+    const printed = first.asked[0]?.printed ?? '';
+    expect(printed).toContain(
+      'AGENTS.md: stays on main as it is\n│ # Agents\n│ Red \\u{1b}[31m here\n',
+    );
+    expect(printed.indexOf('│ # Agents')).toBeLessThan(
       printed.indexOf('provider-managed cloud VMs'),
     );
   });

@@ -32,6 +32,10 @@ const UNHASHED_NAMES = ['.gitattributes', '.gitmodules', 'agents.md', ...CLAUDE_
 export const isClaudeMd = (path: string) =>
   CLAUDE_NAMES.includes(posix.basename(normalise(path)).toLowerCase());
 
+/** An `AGENTS.md` at any depth, in any letter case. */
+export const isAgentsMd = (path: string) =>
+  posix.basename(normalise(path)).toLowerCase() === 'agents.md';
+
 /** The project brief: protected by name and not hashed; only Define's pull request changes it. */
 export const BRIEF_PATH = '.factory/brief.md';
 
@@ -70,14 +74,14 @@ export function isProtected(path: string, { define = false } = {}): boolean {
 /**
  * Whether `target`, imported or linked from the file at `path`, names a path outside the protected
  * set: one in the home folder, absolute, outside the repository, or one a pull request may change,
- * the brief included, since Define's may.
+ * the brief included, since Define's may. An `AGENTS.md` counts too: it is protected, so no role
+ * edits one, which does not mean the Owner has read what an import brings into every session.
  */
 export function outsideProtected(path: string, target: string): boolean {
   if (/^[~/]/.test(target)) return true;
   const resolved = posix.normalize(posix.join(posix.dirname(normalise(path)), target));
-  return (
-    resolved === '..' || resolved.startsWith('../') || !isProtected(resolved, { define: true })
-  );
+  if (resolved === '..' || resolved.startsWith('../') || isAgentsMd(resolved)) return true;
+  return !isProtected(resolved, { define: true });
 }
 
 /** Code spans and fenced blocks, where Claude Code reads no `@` import; each becomes a space. */
