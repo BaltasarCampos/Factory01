@@ -84,6 +84,7 @@ const GUARDRAILS = [
   '`.gitmodules`',
   '`CLAUDE.md`',
   '`CLAUDE.local.md`',
+  '`AGENTS.md`',
 ];
 /** Only Define's pull request may change the brief (T173). */
 const BRIEF = '`.factory/brief.md`';

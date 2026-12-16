@@ -188,6 +188,7 @@ deny_write:
   - '**/.gitmodules'
   - '**/CLAUDE.md'
   - '**/CLAUDE.local.md'
+  - '**/AGENTS.md'
   - '**/.station.json'
   - '**/events.jsonl'
   - '.factory/events/**'

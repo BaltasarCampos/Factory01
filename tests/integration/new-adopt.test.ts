@@ -364,13 +364,15 @@ describe('guardrail manifest (AC-003)', { timeout: 30_000 }, () => {
   });
 
   it('T173: the import scan errs toward flagging', () => {
+    // AGENTS.md is frozen like CLAUDE.md, so importing it names a protected file.
+    expect(importsOutside('CLAUDE.md', 'See @docs/AGENTS.md\n')).toEqual([]);
     // A code span becomes a space, so the `@` after it still starts an import.
-    expect(importsOutside('CLAUDE.md', 'x`code`@AGENTS.md\n')).toEqual(['AGENTS.md']);
+    expect(importsOutside('CLAUDE.md', 'x`code`@NOTES.md\n')).toEqual(['NOTES.md']);
     // An `@` after any character no path holds, and none inside a word such as an address.
-    expect(importsOutside('CLAUDE.md', 'Read **@AGENTS.md** and mail me@example.com\n')).toEqual([
-      'AGENTS.md',
+    expect(importsOutside('CLAUDE.md', 'Read **@NOTES.md** and mail me@example.com\n')).toEqual([
+      'NOTES.md',
     ]);
-    expect(importsOutside('CLAUDE.md', 'Read _@AGENTS.md_ and a1@b.md\n')).toEqual(['AGENTS.md']);
+    expect(importsOutside('CLAUDE.md', 'Read _@NOTES.md_ and a1@b.md\n')).toEqual(['NOTES.md']);
     // The raw token counts too: `.factory/config.` is not the protected `.factory/config`.
     expect(importsOutside('CLAUDE.md', 'See @.factory/config.\n')).toEqual(['.factory/config.']);
     expect(importsOutside('CLAUDE.md', 'See @.factory/config, then\n')).toEqual([
@@ -794,7 +796,7 @@ describe('factory adopt (AC-007, AC-064)', { timeout: 120_000 }, () => {
     '# Legacy',
     '',
     'See @docs/style.md and @.specify/memory/constitution.md, and @~/notes.md.',
-    'Mail me@example.com. Run `@src/skip.md` as written, or **@AGENTS.md**.',
+    'Mail me@example.com. Run `@src/skip.md` as written, or **@NOTES.md**.',
     'Also @../../x, @/etc/hosts, @.factory/config. and @.factory/brief.md',
     '```sh',
     '@inside/fence.md',
@@ -818,7 +820,7 @@ describe('factory adopt (AC-007, AC-064)', { timeout: 120_000 }, () => {
       '.claude/CLAUDE.md': '@README.md\n',
     });
     mkdirSync(join(legacy, 'pkg'));
-    symlinkSync('../AGENTS.md', join(legacy, 'pkg', 'CLAUDE.md'));
+    symlinkSync('../NOTES.md', join(legacy, 'pkg', 'CLAUDE.md'));
     runGit(legacy, ['add', '-A']);
     runGit(legacy, ['commit', '-q', '--no-gpg-sign', '-m', 'existing code']);
     runGit(legacy, ['push', '-q', 'origin', 'main']);
@@ -857,18 +859,18 @@ describe('factory adopt (AC-007, AC-064)', { timeout: 120_000 }, () => {
     expect(printed).toContain(
       'docs/Claude.local.md: stays on main as it is\n│ @../.claude/settings.json',
     );
-    expect(printed).toContain('pkg/CLAUDE.md: stays on main as it is\n  a symlink to ../AGENTS.md');
+    expect(printed).toContain('pkg/CLAUDE.md: stays on main as it is\n  a symlink to ../NOTES.md');
     expect(printed).toContain(
       [
         'Imports outside the protected set, which can change what every session reads: 8',
         '- CLAUDE.md imports docs/style.md',
         '- CLAUDE.md imports ~/notes.md',
-        '- CLAUDE.md imports AGENTS.md',
+        '- CLAUDE.md imports NOTES.md',
         '- CLAUDE.md imports ../../x',
         '- CLAUDE.md imports /etc/hosts',
         '- CLAUDE.md imports .factory/config.',
         '- CLAUDE.md imports .factory/brief.md',
-        '- pkg/CLAUDE.md links to ../AGENTS.md',
+        '- pkg/CLAUDE.md links to ../NOTES.md',
       ].join('\n'),
     );
     expect(printed.indexOf('CLAUDE.md')).toBeLessThan(

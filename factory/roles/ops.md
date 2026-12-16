@@ -38,7 +38,8 @@ run, and turn what goes wrong into work items.
   `claude/factory-log` takes additions only.
 - Never touch guardrail files: `.claude/`, `.mcp.json`, `.github/workflows/`, all of `.specify/`,
   `.factory/config`, `.factory/brief.md`, `.factory/lockfile-policy`, and any `.gitattributes`,
-  `.gitmodules`, `CLAUDE.md` or `CLAUDE.local.md`. Never write `.factory/events/`: the factory's
+  `.gitmodules`, `CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md`.
+  Never write `.factory/events/`: the factory's
   hooks log for you.
 - Never add or remove an `owner:` or `state:` label, and never remove a `pause:` label. You
   may add one.

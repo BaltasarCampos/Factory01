@@ -20,12 +20,13 @@ const HASHED_FILES = ['.mcp.json', '.factory/lockfile-policy'];
 
 /**
  * Protected but per project or never allowed to change, so not hashed. Every session loads each
- * `CLAUDE.md` and `CLAUDE.local.md`, at any depth (T173). Names compare in lower case, as a disk
- * that ignores case opens `claude.md` for `CLAUDE.md`.
+ * `CLAUDE.md` and `CLAUDE.local.md`, at any depth (T173); `AGENTS.md`, which Claude Code can read
+ * as instructions where no `CLAUDE.md` is, is frozen with them (T125, probe-122b). Names compare
+ * in lower case, as a disk that ignores case opens `claude.md` for `CLAUDE.md`.
  */
 const UNHASHED_FILES = ['.factory/config'];
 const CLAUDE_NAMES = ['claude.md', 'claude.local.md'];
-const UNHASHED_NAMES = ['.gitattributes', '.gitmodules', ...CLAUDE_NAMES];
+const UNHASHED_NAMES = ['.gitattributes', '.gitmodules', 'agents.md', ...CLAUDE_NAMES];
 
 /** A `CLAUDE.md` or `CLAUDE.local.md` at any depth, in any letter case. */
 export const isClaudeMd = (path: string) =>

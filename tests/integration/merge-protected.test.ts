@@ -58,6 +58,8 @@ describe('merge rules: the protected set of T173', { timeout: 60_000 }, () => {
     'CLAUDE.md',
     'docs/deep/CLAUDE.md',
     'src/CLAUDE.local.md',
+    'AGENTS.md',
+    'docs/deep/Agents.MD',
     BRIEF,
   ])('an item pull request touching %s is refused', (path) => {
     const result = merge('claude/12-add-login', { [path]: 'changed\n', 'src/b.ts': 'b\n' });
