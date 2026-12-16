@@ -147,7 +147,7 @@ function setup(options: Setup = {}) {
       run: (program, args, options) => {
         if (program === 'bash') return Promise.resolve(quietShell(args));
         if (args[0] === '--version')
-          return Promise.resolve({ status: 0, stdout: '2.1.309 (Claude Code)\n', stderr: '' });
+          return Promise.resolve({ status: 0, stdout: '2.1.348 (Claude Code)\n', stderr: '' });
         sessions.push({ args, cwd: options.cwd });
         if ('status' in change)
           return Promise.resolve(sessionRun(args, change.stdout, options, change.status, 'boom'));

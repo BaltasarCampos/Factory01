@@ -128,12 +128,12 @@ function standIns(...programs: string[]): string {
 }
 
 /** What `claude --version` prints for a version the launcher accepts. */
-const VERSION = { status: 0, stdout: '2.1.309 (Claude Code)\n', stderr: '' };
+const VERSION = { status: 0, stdout: '2.1.348 (Claude Code)\n', stderr: '' };
 
 function fakeRunner(
   status = 0,
   stdout: string | typeof echo = echo,
-  version = '2.1.309',
+  version = '2.1.348',
   /** What `bash -lc` and `bash -ic` list as their functions and aliases. */
   shells: Record<string, string> = {},
 ) {
@@ -808,7 +808,7 @@ describe('LocalLauncher (research R8, R9)', () => {
         .concat(['HOME', 'LANG', 'PATH', 'TERM', 'TMPDIR', 'npm_config_cache'])
         .concat(['npm_config_yes', 'npm_config_ignore_scripts'])
         .concat(['CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR', 'BASH_MAX_TIMEOUT_MS'])
-        .concat(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_DISABLE_CRON'])
+        .concat(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_DISABLE_CRON', 'DISABLE_UPDATES'])
         .concat(['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0'])
         .concat(['GIT_CONFIG_KEY_1', 'GIT_CONFIG_VALUE_1'])
         .sort(),
@@ -974,7 +974,7 @@ describe('LocalLauncher (research R8, R9)', () => {
       await expect(refused).rejects.toThrow(LaunchRefused);
       await expect(refused).rejects.toThrow(
         new RegExp(
-          `Claude Code 2\\.1\\.309 or later[^]*; its clone ${work(t.home, '42-add-login')} could not be removed: EACCES`,
+          `run Claude Code 2\\.1\\.348 alone[^]*; its clone ${work(t.home, '42-add-login')} could not be removed: EACCES`,
         ),
       );
     } finally {
@@ -990,19 +990,20 @@ describe('LocalLauncher (research R8, R9)', () => {
     expect(t.versions()[0]?.env).toEqual(t.sessions()[0]?.env);
   });
 
-  // Every behaviour the guards rely on was probed on 2.1.309 (T082).
-  it.each(['2.1.308', '2.1.295', '2.0.999', 'not a version'])(
-    'refuses Claude Code reporting %s: it must be 2.1.309 or later',
+  // One pinned version: every behaviour the guards rely on is checked against it (deferred (164)).
+  it.each(['2.1.347', '2.1.349', '2.2.0', '2.1.3480', 'not a version'])(
+    'refuses Claude Code reporting %s: it must be the pinned 2.1.348',
     async (version) => {
       const refused = setup({ run: fakeRunner(0, echo, version).run }).launch(REQUEST);
       await expect(refused).rejects.toThrow(LaunchRefused);
-      await expect(refused).rejects.toThrow(/Claude Code 2\.1\.309 or later/);
+      await expect(refused).rejects.toThrow(/run Claude Code 2\.1\.348 alone/);
     },
   );
 
-  it.each(['2.1.309', '2.1.310'])('launches with Claude Code %s', async (version) => {
-    const t = setup({ run: fakeRunner(0, echo, version).run });
+  it('launches with the pinned Claude Code, whose own updates the session turns off', async () => {
+    const t = setup();
     await expect(t.launch(REQUEST)).resolves.toEqual({ sessionId: FIRST });
+    expect(t.sessions()[0]?.env.DISABLE_UPDATES).toBe('1');
   });
 
   it('fails the launch with an error, never a refusal or a pass, when claude cannot start', async () => {
@@ -1143,7 +1144,7 @@ describe('LocalLauncher (research R8, R9)', () => {
     'refuses a launch when bash %s defines %s, a command a session runs, as a function or alias',
     async (mode, name) => {
       const shells = { [mode]: `ll\n${name}\n` };
-      const t = setup({ run: fakeRunner(0, echo, '2.1.309', shells).run });
+      const t = setup({ run: fakeRunner(0, echo, '2.1.348', shells).run });
 
       const refused = t.launch(REQUEST);
 
@@ -1501,7 +1502,7 @@ describe('LocalLauncher (research R8, R9)', () => {
   });
 
   it("lists both shells' functions and aliases with the session's own environment", async () => {
-    const runner = fakeRunner(0, echo, '2.1.309', { '-lc': 'll\nla\n', '-ic': 'gst\n' });
+    const runner = fakeRunner(0, echo, '2.1.348', { '-lc': 'll\nla\n', '-ic': 'gst\n' });
     const t = setup({ run: runner.run });
 
     await t.launch(REQUEST);
@@ -1723,7 +1724,7 @@ describe('LocalLauncher (research R8, R9)', () => {
       expect(elapsed_ms).toBeTypeOf('number');
       expect(longest_silence_ms).toBeTypeOf('number');
       expect(rest).toEqual({
-        ...{ model: 'claude-sonnet-5-5', claude_code_version: '2.1.309', permission_denials: 2 },
+        ...{ model: 'claude-sonnet-5-5', claude_code_version: '2.1.348', permission_denials: 2 },
         ...{ models: ['claude-sonnet-5-5', 'claude-opus-5-5'], advisor: true },
         // The largest input of any assistant message, cache reads and writes included.
         peak_context: 3005,
@@ -2107,12 +2108,12 @@ describe('LocalLauncher (research R8, R9)', () => {
 
     it('notices a Claude Code version other than the one the release was checked against', async () => {
       await expect(streamed({}).launch(REQUEST)).resolves.toEqual({ sessionId: FIRST });
-      const newer = streamed({ init: { claude_code_version: '2.1.310' } });
+      const newer = streamed({ init: { claude_code_version: '2.1.349' } });
       const { notices } = await newer.launch(REQUEST);
       expect(notices).toEqual([
         {
           kind: 'claude-version',
-          text: expect.stringMatching(/Claude Code 2\.1\.310 ran .*2\.1\.309.*A8/) as string,
+          text: expect.stringMatching(/Claude Code 2\.1\.349 ran .*2\.1\.348.*A8/) as string,
         },
       ]);
       // No role in the text, so the inbox gets one alert per version, whatever role ran.
