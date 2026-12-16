@@ -76,9 +76,9 @@ export function safeGit(
   const result = spawnSync(
     'git',
     [
+      ...GIT_OFF,
       ...['-c', `safe.directory=${realpathSync(repo)}`, '-c', 'core.attributesFile=/dev/null'],
-      ...[...GIT_OFF, '-c', 'submodule.recurse=false'],
-      ...['-c', 'core.quotePath=false', ...args],
+      ...['-c', 'submodule.recurse=false', '-c', 'core.quotePath=false', ...args],
     ],
     {
       cwd: repo,
@@ -355,7 +355,8 @@ export function resignView(
       'git',
       // Without core.attributesFile, git reads $XDG_CONFIG_HOME/git/attributes by default.
       [
-        ...[...GIT_OFF, '-c', 'core.attributesFile=/dev/null', 'diff', '--no-index', ...READ_FLAGS],
+        ...GIT_OFF,
+        ...['-c', 'core.attributesFile=/dev/null', 'diff', '--no-index', ...READ_FLAGS],
         ...['waived.patch', 'head.patch'],
       ],
       {
