@@ -156,6 +156,13 @@ describe('the generated settings (T082)', () => {
     expect(settings.disableClaudeAiConnectors).toBe(true);
   });
 
+  it('denies every role the tools 2.1.309 lacked, REPL among them, whose calls leave the sandbox', () => {
+    for (const tool of ['McpEvents', 'McpTaskCheck', 'REPL']) {
+      expect(deny).toContain(tool);
+      for (const role of ROLES) expect(deniedTools(policy, role), role).toContain(tool);
+    }
+  });
+
   it("gives Task, 2.1.309's name for Agent, to the Builder alone, so the project denies neither", () => {
     expect(policy.keepTools).not.toHaveProperty('Task');
     for (const role of ROLES) {

@@ -129,6 +129,8 @@ describe('the sandbox settings for session shells (T183)', () => {
       expect(denied, role).toEqual(
         expect.arrayContaining(['GITHUB_TOKEN', 'NPM_TOKEN', 'NODE_AUTH_TOKEN', 'SSH_AUTH_SOCK']),
       );
+      // No shell gets the sessions' own login.
+      expect(denied, role).toContain('CLAUDE_CODE_OAUTH_TOKEN');
       expect(denied.includes('GH_TOKEN'), role).toBe(!usesGh(role));
     }
   });

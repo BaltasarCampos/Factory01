@@ -25,6 +25,8 @@ import type { RoleName } from '../model/types.js';
 
 /** Variables no sandboxed shell gets; roles without `gh` in their shell lose `GH_TOKEN` too. */
 const CREDENTIALS = [
+  // The sessions' login, which claude has and its shells must not.
+  'CLAUDE_CODE_OAUTH_TOKEN',
   'GITHUB_TOKEN',
   'GH_ENTERPRISE_TOKEN',
   'NPM_TOKEN',

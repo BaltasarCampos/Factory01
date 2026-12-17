@@ -82,6 +82,7 @@ import { isTestFile } from '../../stations/edges.js';
 import { git } from '../branch.js';
 import { hashOnce } from '../failures.js';
 import { installDependencies, installs, type Installer } from './deps.js';
+import { claudeLogin, loginRefused, refuseLogin } from './login.js';
 import {
   LaunchRefused,
   SessionCapped,
@@ -534,10 +535,14 @@ function sessionPath(path: string | undefined, outside: readonly string[]): stri
   return [...new Set(folders)].join(':');
 }
 
-/** `CLAUDE.md` and `CLAUDE.local.md` in any letter case, as a disk that ignores case reads them. */
-const MEMORY = /^claude(\.local)?\.md$/i;
-/** What Claude Code loads from a `.claude` folder above where it runs, in any letter case. */
-const RULES = /^(claude(\.local)?\.md|rules)$/i;
+/**
+ * The instruction files, in any letter case, as a disk that ignores case reads them. AGENTS.md too:
+ * the setting that keeps it out of sessions is not yet probed (T061 (124)).
+ */
+const MEMORY = /^(claude(\.local)?|agents)\.md$/i;
+const MEMORY_NAMES = ['CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md'];
+/** What Claude Code may load from a `.claude` folder above where it runs, in any letter case. */
+const RULES = /^((claude(\.local)?|agents)\.md|rules)$/i;
 
 const errno = (error: unknown) => (error as NodeJS.ErrnoException).code;
 
@@ -745,22 +750,18 @@ function namesIn(dir: string, match: RegExp, exact: readonly string[]): string[]
 }
 
 /**
- * The memory files Claude Code would load from every folder above `clone`, up to `/`: each one's
- * `CLAUDE.md` and `CLAUDE.local.md`, and those and `rules/` in its `.claude` but home's,
+ * The instruction files Claude Code would load from every folder above `clone`, up to `/`: each
+ * one's `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md`, and those and `rules/` in its `.claude` but home's,
  * which the per-session settings' `claudeMdExcludes` keep out (T061). A test's `stop` ends the
  * walk after that folder, so nothing above the test's own tree decides the row.
  */
 function memoryAbove(clone: string, home: string, stop?: string): string[] {
   const found: string[] = [];
   for (let dir = dirname(clone); ; dir = dirname(dir)) {
-    found.push(...namesIn(dir, MEMORY, ['CLAUDE.md', 'CLAUDE.local.md']).map((n) => join(dir, n)));
+    found.push(...namesIn(dir, MEMORY, MEMORY_NAMES).map((n) => join(dir, n)));
     const claude = join(dir, '.claude');
     if (dir !== home)
-      found.push(
-        ...namesIn(claude, RULES, ['CLAUDE.md', 'CLAUDE.local.md', 'rules']).map((n) =>
-          join(claude, n),
-        ),
-      );
+      found.push(...namesIn(claude, RULES, [...MEMORY_NAMES, 'rules']).map((n) => join(claude, n)));
     if (dir === '/' || dir === stop) return found;
   }
 }
@@ -1475,6 +1476,15 @@ export class LocalLauncher implements LocalSessionLauncher {
       const kind = err.kind === undefined ? {} : { kind: err.kind };
       return { ok: false, reason: err.message, urgent: err.urgent, ...kind };
     }
+    // Every session needs it, so it is asked for before any item's branch or manifest.
+    const login = claudeLogin(this.options.home);
+    if (!login.ok)
+      return {
+        ok: false,
+        reason: login.reason,
+        urgent: false,
+        ...(login.kind && { kind: login.kind }),
+      };
     // Once, first: a fetch while it is checked cannot make it name a commit it did not check.
     let head: string;
     try {
@@ -1640,6 +1650,9 @@ export class LocalLauncher implements LocalSessionLauncher {
       step('looking for a session still running', () => {
         this.stillRunning();
       });
+      // Before the fetch, so the refusal alerts once, not once per branch head.
+      const login = claudeLogin(this.options.home);
+      if (!login.ok) throw new LaunchRefused(`no local session started: ${login.reason}`);
       const heads = step('fetching main and the branch into the factory’s own clone', () =>
         this.heads(request.project, request.branch),
       );
@@ -1813,7 +1826,9 @@ export class LocalLauncher implements LocalSessionLauncher {
               uninstalled === undefined ? request.prompt : `${request.prompt}\n\n${uninstalled}`;
             const invocation = localInvocation({ ...request, prompt }, files, model, caps.turns);
             result = await this.run('claude', invocation, {
-              ...{ cwd, env, group: true, line: live.line, contain: CONTAIN },
+              // The token is claude's alone: no check before the spawn runs with it.
+              env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: login.token },
+              ...{ cwd, group: true, line: live.line, contain: CONTAIN },
               chunk: () => {
                 live.silence = Math.max(live.silence, Date.now() - heard);
                 heard = Date.now();
@@ -1831,6 +1846,9 @@ export class LocalLauncher implements LocalSessionLauncher {
             throw new EnvironmentError(`no local session started: claude: ${visible(why)}`);
           }
           ran.spawned = true;
+          // An urgent failure says more than the login, and still stops as itself.
+          if (live.failure?.urgent !== true && loginRefused(result.stdout))
+            throw this.refusedLogin(login);
           if (live.failure !== undefined) throw live.failure;
           // A cap: the group is stopped, nothing is pushed, and one info alert names it.
           if (result.timedOut === true)
@@ -1920,6 +1938,9 @@ export class LocalLauncher implements LocalSessionLauncher {
           if (failure === undefined) failure = streamFailed(why);
           else failure.message += `; ${why}`;
         }
+        // A failure quotes claude's own output, which is never trusted to leave the token out.
+        if (failure !== undefined)
+          failure.message = failure.message.replaceAll(login.token, '[REDACTED]');
         if (outcome === undefined) throw failure ?? streamFailed('it ended with no outcome');
         if (failure !== undefined) throw failure;
         return outcome;
@@ -1950,6 +1971,22 @@ export class LocalLauncher implements LocalSessionLauncher {
     } finally {
       this.running = false;
     }
+  }
+
+  /**
+   * The failure of a session whose login Claude Code refused, once that token file is noted, so
+   * that nothing launches with it again.
+   */
+  private refusedLogin(login: { saved: string; refused: string }) {
+    const failure = streamFailed(login.refused);
+    failure.refusedLogin = true;
+    try {
+      refuseLogin(this.options.home, login.saved);
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      failure.message += `; that could not be recorded (${visible(why)}), so sessions may launch with it again`;
+    }
+    return failure;
   }
 
   /**
@@ -2084,8 +2121,8 @@ export class LocalLauncher implements LocalSessionLauncher {
   /**
    * For T125's short run alone (Owner decision 2026-11-05): a session's folder, temporary folder,
    * environment, settings and MCP files and `claude` arguments, by the same steps `launch()`
-   * takes, for a role in `clone`. It writes no record, gives no gh token and starts nothing; when
-   * it throws, it leaves neither folder it made.
+   * takes, for a role in `clone`. It writes no record, gives no gh token and no login, which the
+   * kit sets itself, and starts nothing; when it throws, it leaves neither folder it made.
    */
   sessionShape(request: LaunchRequest, clone: string, model: string) {
     const files = this.sessionFolder();
@@ -2112,6 +2149,10 @@ export class LocalLauncher implements LocalSessionLauncher {
     const outside = [join(home, 'factory-work'), dirname(tmp), ...SHARED_TMP];
     return {
       ...{ PATH: sessionPath(env.PATH, outside), HOME: home },
+      // An empty config folder of this session's alone, under ~/.factory/, which neither its
+      // shell nor its file tools reach: a settings file planted there would add hooks that run
+      // outside Claude Code's sandbox. Claude writes its own state into it.
+      CLAUDE_CONFIG_DIR: join(home, '.factory', 'sessions', id, 'config'),
       // Every Bash command starts in the clone, a second layer beside the guard's refusal of cd.
       CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: '1',
       // The factory's own, never the Owner's: the watchdog's silence is set above it.
@@ -2184,6 +2225,7 @@ export class LocalLauncher implements LocalSessionLauncher {
     mkdirSync(dirname(dir), { recursive: true, mode: 0o700 });
     try {
       mkdirSync(dir, { mode: 0o700 });
+      mkdirSync(join(dir, 'config'), { mode: 0o700 });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
       throw new LaunchRefused(`no local session started: the session folder ${dir} already exists`);

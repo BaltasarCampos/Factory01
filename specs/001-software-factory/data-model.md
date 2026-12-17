@@ -468,11 +468,12 @@ brief):
 - hashed against the manifest: `.claude/**`, `.mcp.json`, `.claude/hooks/**`,
   `.github/workflows/**`, `.specify/**` (the constitution included), `.factory/lockfile-policy`;
 - not hashed (content is per project or must never appear): `.factory/config` (rules in
-  § Project config), and `.gitattributes`, `.gitmodules`, `CLAUDE.md` and `CLAUDE.local.md`
-  anywhere in the tree (files already on main, for example in an adopted repo, stay and are
+  § Project config), and `.gitattributes`, `.gitmodules`, `CLAUDE.md`, `CLAUDE.local.md` and
+  `AGENTS.md` anywhere in the tree (files already on main, for example in an adopted repo, stay and are
   frozen; pull requests may not add, change or delete them). `factory adopt` shows each
-  `CLAUDE.md` and `CLAUDE.local.md` to the Owner, since every session loads it, flagging each
-  `@import` of a path outside the protected set;
+  `CLAUDE.md` and `CLAUDE.local.md` to the Owner, since every session loads it, and each
+  `AGENTS.md`, flagging each `@import` of a path outside the protected set or of an
+  `AGENTS.md`;
 - `.factory/brief.md`, not hashed: only a Define pull request may change it; item, log and
   upgrade pull requests that touch it are refused, and the session-start check treats a
   branch's own change to it as tampering, except on `claude/define`.

@@ -91,7 +91,7 @@ export function claudeMdShown(workdir: string, env: NodeJS.ProcessEnv): string {
   const count = flagged.length === 0 ? 'none' : String(flagged.length);
   out.push(
     '',
-    `Imports outside the protected set, which can change what every session reads: ${count}`,
+    `Imports to read before you consent, outside the protected set or of an AGENTS.md: ${count}`,
     ...flagged.map((f) => `- ${f}`),
   );
   return out.join('\n');
