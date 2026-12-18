@@ -17,6 +17,8 @@ export interface LaunchRequest {
   /** The task's files from the station manifest, or a conflict session's; empty for none. */
   files: readonly string[];
   prompt: string;
+  /** What the check found in the last session's work, for the factory's line in the prompt. */
+  finding?: string;
   /** Called about once a minute while a local session runs, for `factory run`'s heartbeat. */
   heartbeat?: (progress: { elapsed: number; turns: number }) => void;
   /**
@@ -95,6 +97,8 @@ export class SessionFailed extends RefusedError {
   readonly urgent: boolean;
   /** Its PreCompact hook blocked a compaction: the item is too big for one session (T061). */
   contextFull?: boolean;
+  /** What the factory's check found in its work, through `visible()`: the relaunch's to fix. */
+  finding?: string;
   /** Claude Code refused its login, which every session shares (T061). */
   refusedLogin?: boolean;
 

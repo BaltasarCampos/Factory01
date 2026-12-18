@@ -22,6 +22,7 @@ export interface LaunchRequest {
   feature: string;
   files: readonly string[];
   prompt: string;
+  finding?: string;
   heartbeat?: (progress: { elapsed: number; turns: number }) => void;
   starting?: (session: string, head: string) => void;
 }

@@ -285,6 +285,16 @@ const sessionFiles = (home: string, id = FIRST) => {
 };
 
 describe('LocalLauncher (research R8, R9)', () => {
+  it("adds the check's finding to the prompt as the factory's line, fenced past its own backticks", async () => {
+    const t = setup();
+    await t.launch({ ...REQUEST, finding: 'spec.md: ``` \u202eunder Risks' });
+    const prompt = t.sessions()[0]?.args.join('\n') ?? '';
+    expect(prompt).toContain(
+      `${REQUEST.prompt}\n\nThe factory did not take in the last session's work`,
+    );
+    expect(prompt).toContain('````text\nspec.md: ``` \\u{202e}under Risks\n````\n');
+  });
+
   it("gives its caller the session's id and the head it checked just before claude spawns, and spawns none when that throws (T061)", async () => {
     const t = setup();
     const heard: { id: string; head: string; ran: number }[] = [];

@@ -761,6 +761,22 @@ describe('Verify results from the required check runs (T168)', { timeout: 60_000
       }
     });
 
+    it("T061: the check's finding reaches the next session on the same manifest, never the failure's own text, and no session after one that ended well", async () => {
+      const t = setup();
+      const refused = new SessionFailed('its output is incomplete: tasks', false);
+      refused.finding = 'spec.md: no acceptance criteria';
+      t.local.failure = refused;
+      await passes(t, 2);
+      expect(recordAt(t, 2)).toMatchObject({ finding: refused.finding, last: refused.message });
+      const [first, again] = t.local.launches;
+      expect(first?.finding).toBeUndefined();
+      expect(again).toMatchObject({ finding: refused.finding, prompt: first?.prompt });
+      delete t.local.failure;
+      await dispatchOnce(t.ctx);
+      expect(recordAt(t, 2)).toMatchObject({ outcome: 'ended' });
+      expect(recordAt(t, 2)?.finding).toBeUndefined();
+    });
+
     it('T061: a full context holds at once with one alert; an unknown one is an ordinary failure, started again with the same prompt', async () => {
       const t = setup();
       const full = new SessionFailed('claude exited 1', false);

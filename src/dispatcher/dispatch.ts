@@ -78,6 +78,8 @@ import {
   clearIntake,
   recordIssued,
   recordOutcome,
+  readFailureRecord,
+  failureFile,
   recordSession,
   StackRefused,
   type FailureRecords,
@@ -702,6 +704,11 @@ async function startSession(pass: Pass, target: Target): Promise<PassResult | un
     await held(pass, target, reason, { urgency: 'info', kind: 'release-incomplete' });
     return undefined;
   }
+  // A new manifest's record holds none, so only another attempt at the same work gets it.
+  const { finding } =
+    (config.agents === 'local' && station >= 1 && station <= 6
+      ? readFailureRecord(failureFile(ctx.failures.home, repo, item.issue.number, where.station))
+      : undefined) ?? {};
   let sessionId: string;
   let notices: readonly Notice[] = [];
   try {
@@ -714,6 +721,7 @@ async function startSession(pass: Pass, target: Target): Promise<PassResult | un
       ...session,
       ...starting,
       prompt,
+      ...(finding === undefined ? {} : { finding }),
       heartbeat: ({ elapsed, turns }) => {
         const minutes = `${String(Math.floor(elapsed / 60_000))} min`;
         const where = `${repo}#${String(item.issue.number)}`;
@@ -729,6 +737,7 @@ async function startSession(pass: Pass, target: Target): Promise<PassResult | un
         settled?.({
           failure: err.message,
           ...(err.contextFull === undefined ? {} : { contextFull: err.contextFull }),
+          ...(err.finding === undefined ? {} : { finding: err.finding }),
         });
       } catch (thrown) {
         unrecorded = thrown instanceof Error ? thrown : new Error(String(thrown));

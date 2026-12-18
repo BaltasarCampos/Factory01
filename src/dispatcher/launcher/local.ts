@@ -168,16 +168,29 @@ export const SILENCE = 12 * 60_000;
 export const UNINSTALLED =
   "The factory could not install this repository's dependencies before the session: run npm ci, or npm install if package-lock.json is out of step with package.json.";
 
+/** `text`, through `visible()`, in a fence of backticks longer than any it holds. */
+function fenced(text: string): string {
+  const shown = visible(text);
+  const fence = '`'.repeat(Math.max(3, ...(shown.match(/`+/g) ?? []).map((r) => r.length + 1)));
+  return `${fence}text\n${shown}\n${fence}`;
+}
+
+/** The prompt's line after a session whose work the check refused: its finding, fenced. */
+const findingLine = (finding: string) =>
+  [
+    "The factory did not take in the last session's work, so none of it is here, because its check found:",
+    fenced(finding),
+    'Do the task so that the check passes.',
+  ].join('\n');
+
 /**
  * The prompt's line for a Builder or Define whose install npm never ran: the first finding,
  * fenced and through visible(), what to change, and no npm ci, which would run the same prepare.
  */
 function refusedLine(why: string): string {
-  const text = visible(why);
-  const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((r) => r.length + 1)));
   return [
     "The factory did not install this repository's dependencies, and npm never ran, because:",
-    `${fence}text\n${text}\n${fence}`,
+    fenced(why),
     'Change that first: a registry version, with its integrity, for a git, file or link dependency, or remove a committed node_modules or npm-shrinkwrap.json. Do not run npm ci or npm install before then: they would run what the factory refused.',
   ].join('\n');
 }
@@ -1823,8 +1836,10 @@ export class LocalLauncher implements LocalSessionLauncher {
             );
           }
           try {
-            const prompt =
-              uninstalled === undefined ? request.prompt : `${request.prompt}\n\n${uninstalled}`;
+            const found = request.finding === undefined ? [] : [findingLine(request.finding)];
+            const prompt = [request.prompt, ...(uninstalled ? [uninstalled] : []), ...found].join(
+              '\n\n',
+            );
             const invocation = localInvocation({ ...request, prompt }, files, model, caps.turns);
             result = await this.run('claude', invocation, {
               // The token is claude's alone: no check before the spawn runs with it.
