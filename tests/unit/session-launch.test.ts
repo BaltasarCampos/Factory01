@@ -2983,6 +2983,12 @@ describe('LocalLauncher availability: main against the pinned release', () => {
     expect(result).toMatchObject({ ok: false, urgent: true, reason: why });
   });
 
+  it("gives main's urgent reason, not the login's, with both wrong", async () => {
+    const t = setup({ mainFiles: { '.claude/agents/define.md': 'x\n' } });
+    rmSync(loginFile(t.home));
+    expect(await t.available()).toMatchObject({ ok: false, urgent: true, reason: /define\.md/ });
+  });
+
   it('a symlink in a protected path on main is tampering', async () => {
     const t = setup();
     symlinkSync('/etc/passwd', join(t.repo.path, '.claude', 'evil'));

@@ -129,7 +129,9 @@ export function renderSettings(
   ]);
   for (const tool of open)
     if (!tools.includes(tool))
-      throw new RefusedError(`${tool} is not a tool of Claude Code ${CLAUDE_CODE_VERSION}`);
+      throw new RefusedError(
+        `${tool} is not on the factory's list of Claude Code ${CLAUDE_CODE_VERSION}'s tools`,
+      );
   const everyRole = deniedWrites(policy, ROLES[0]).filter((path) =>
     ROLES.every((role) => deniedWrites(policy, role).includes(path)),
   );

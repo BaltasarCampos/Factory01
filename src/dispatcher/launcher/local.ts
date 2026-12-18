@@ -1476,15 +1476,6 @@ export class LocalLauncher implements LocalSessionLauncher {
       const kind = err.kind === undefined ? {} : { kind: err.kind };
       return { ok: false, reason: err.message, urgent: err.urgent, ...kind };
     }
-    // Every session needs it, so it is asked for before any item's branch or manifest.
-    const login = claudeLogin(this.options.home);
-    if (!login.ok)
-      return {
-        ok: false,
-        reason: login.reason,
-        urgent: false,
-        ...(login.kind && { kind: login.kind }),
-      };
     // Once, first: a fetch while it is checked cannot make it name a commit it did not check.
     let head: string;
     try {
@@ -1502,6 +1493,16 @@ export class LocalLauncher implements LocalSessionLauncher {
     if (!guardrails.ok && guardrails.urgent !== true)
       return { ok: false, reason: `main at ${head.slice(0, 12)}: ${guardrails.reason}` };
     if (!guardrails.ok) return guardrails;
+    // Every session needs it, so it is asked for before any item's branch or manifest; after
+    // main's check, whose urgent alert a token's info one must not hide.
+    const login = claudeLogin(this.options.home);
+    if (!login.ok)
+      return {
+        ok: false,
+        reason: login.reason,
+        urgent: false,
+        ...(login.kind && { kind: login.kind }),
+      };
     // Where nothing of the project is read, as the session's check runs: an empty folder under
     // ~/.factory, every folder above it the Owner's own, so no session can write beside it.
     let folder: string;
