@@ -77,6 +77,8 @@ import {
 import { ROLE_VERSION } from '../helpers/session.js';
 import { homeDir, tempDir } from '../helpers/keys.js';
 
+import type { Handover, Taken } from '../../src/dispatcher/launcher/handover.js';
+
 const BRANCH = 'claude/42-add-login';
 /** A request with no failure record to count it in, as only Intake's may be (T061). */
 const UNCOUNTED = {
@@ -217,6 +219,8 @@ function setup(
     proc?: string;
     /** Walk to `/` for memory files, as production does, not only up to the test's home. */
     walkToRoot?: boolean;
+    /** The hand-over after a session; default one that refuses nothing; null for the real one. */
+    handover?: Handover | null;
     /** The Owner's home, a folder of the test's own; default a fresh `homeDir()`. */
     home?: string;
   } = {},
@@ -259,6 +263,10 @@ function setup(
     ...(options.install === undefined ? {} : { install: options.install }),
     ...(options.tmpRoot === undefined ? {} : { tmpRoot: options.tmpRoot }),
     ...(options.proc === undefined ? {} : { proc: options.proc }),
+    // The real one needs the real bwrap, as tests/contract/handover.test.ts has it.
+    ...(options.handover === null
+      ? {}
+      : { handover: options.handover ?? (() => Promise.resolve(undefined)) }),
     // Nothing above the test's own home, such as the repository's CLAUDE.md, decides a row.
     ...(options.walkToRoot === true ? {} : { memoryStop: home }),
   });
@@ -294,6 +302,68 @@ const logged = (fields: Record<string, unknown>) =>
   })}\n`;
 
 describe('LocalLauncher (research R8, R9)', () => {
+  describe('the hand-over after a session (T086, 28-5c-7b-1)', () => {
+    it("is given the launcher's own record and what it saw, and only for a session that ended well", async () => {
+      const taken: Taken[] = [];
+      const handover: Handover = (t) => {
+        taken.push(t);
+        return Promise.resolve(undefined);
+      };
+      const t = setup({ handover });
+      await t.launch(REQUEST);
+      expect(taken).toHaveLength(1);
+      expect(taken[0]).toMatchObject({ id: FIRST, checked: true, record: recordOf(t.home) });
+      await expect(taken[0]?.gone()).resolves.toBe(true);
+      const failed = setup({ handover, run: fakeRunner(1).run });
+      await expect(failed.launch(REQUEST)).rejects.toThrow(SessionFailed);
+      expect(taken).toHaveLength(1);
+    });
+
+    it('sees a process group that still runs', async () => {
+      let gone: boolean | undefined;
+      const running: Runner = (program, args, options) => {
+        // This process leads no group of the session's, but lives, with its own start time.
+        if (args[0] === '-p') options.started?.(process.pid);
+        return fakeRunner().run(program, args, options);
+      };
+      const handover: Handover = async (t) => {
+        gone = await t.gone();
+        return undefined;
+      };
+      await setup({ run: running, handover }).launch(REQUEST);
+      expect(gone).toBe(false);
+    });
+
+    it.each<[string, Handover, string, string | undefined]>([
+      [
+        "the check's finding",
+        () => Promise.resolve(`spec.md holds ${LOGIN}`),
+        'its work was not taken in: spec.md holds [REDACTED]',
+        'spec.md holds [REDACTED]',
+      ],
+      [
+        "the factory's own failure",
+        () => Promise.reject(new Error('ENOSPC')),
+        'its work could not be taken in: ENOSPC',
+        undefined,
+      ],
+    ])('fails the session with %s', async (_name, handover, message, finding) => {
+      const failed = setup({ handover }).launch(REQUEST);
+      await expect(failed).rejects.toThrow(SessionFailed);
+      await expect(failed).rejects.toMatchObject({ urgent: false, message });
+      await expect(failed.catch((err: unknown) => (err as SessionFailed).finding)).resolves.toBe(
+        finding,
+      );
+    });
+
+    it('is the real one unless a test gives another', async () => {
+      // A stand-in bwrap that prints nothing: the clone's HEAD cannot be read.
+      await expect(setup({ handover: null }).launch(REQUEST)).rejects.toThrow(
+        /its work was not taken in: station specify output cannot be read/,
+      );
+    });
+  });
+
   it("adds the check's finding to the prompt as the factory's line, fenced past its own backticks", async () => {
     const t = setup();
     await t.launch({ ...REQUEST, finding: 'spec.md: ``` \u202eunder Risks' });

@@ -93,6 +93,16 @@ export const CHECKERS: Partial<Record<Station, StationChecker>> = {
   },
 };
 
+/** Who checks: the Stop hook, or the launcher after the session (handover.ts). */
+export interface Judged {
+  /** The second stop, or the hand-over: nothing checks again after it. */
+  again: boolean;
+  /** Whether the session's start passed: the hook's passed record, or what the launcher saw. */
+  passed: () => boolean;
+  /** The launcher's: a stop waiting for the Owner is refused nothing, a failed commit throws. */
+  handOver?: boolean;
+}
+
 export function runStop(
   input: HookInput,
   ctx: HookContext,
@@ -114,7 +124,8 @@ async function stop(
     const record = readSessionRecord(home, session);
     let reason: string | undefined;
     try {
-      reason = await check(checkers, record, home, session, ctx, false);
+      const judged = { again: false, passed: () => hasPassed(home, session) };
+      reason = await checkOutput(checkers, record, home, session, ctx, judged);
     } catch (err) {
       // The factory's own failure blocks the stop too, and is logged as every block is.
       const why = err instanceof Error ? err.message : String(err);
@@ -139,7 +150,8 @@ async function stop(
   try {
     session = sessionId(input.session_id);
     record = readSessionRecord(home, session);
-    reason = await check(checkers, record, home, session, ctx, true);
+    const judged = { again: true, passed: () => hasPassed(home, session) };
+    reason = await checkOutput(checkers, record, home, session, ctx, judged);
   } catch (err) {
     reason = `the factory's own check failed: ${err instanceof Error ? err.message : String(err)}`;
   }
@@ -163,13 +175,13 @@ async function stop(
  * The station's check of the session's output; undefined when it passes, else why not. The passing
  * head is removed before the output is read, so it always names the commit the last stop passed at.
  */
-async function check(
+export async function checkOutput(
   table: Partial<Record<Station, StationChecker>>,
   record: SessionRecord,
   home: string,
   session: string,
   ctx: HookContext,
-  again: boolean,
+  { again, passed, handOver }: Judged,
 ): Promise<string | undefined> {
   const env = { ...process.env, ...ctx.env };
   const checker = table[record.station];
@@ -218,10 +230,12 @@ async function check(
       (below.length > 10 ? `, and ${String(below.length - 10)} more` : '');
     return `${shown}: below an event log, which only the factory appends to; remove them in a new commit`;
   }
+  // Waiting for the Owner's answers is a valid stop, never a failed session: no passing head.
+  if (!result.complete && handOver === true && result.waiting === true) return undefined;
   if (!result.complete)
     return `station ${name} output is incomplete: ${(result.missing ?? ['see the station prompt']).join(', ')}`;
   // Passed: the head is recorded only for a session whose start passed, and only once read.
-  if (output !== undefined && hasPassed(home, session)) {
+  if (output !== undefined && passed()) {
     // The passing head names the events commit on the head the check passed; with none, no
     // passing head, and an alert says why.
     let made: ReturnType<typeof commitEvents>;
@@ -234,6 +248,7 @@ async function check(
       // A log the session's commits made a link, executable or a gitlink: its forced turn can
       // remove it, and the second stop ends with no passing head and the alert.
       if (err instanceof LogNotFile) return why;
+      if (handOver === true) throw err;
       const summary = `no passing head: the factory could not append the session's log to the item's event log, its own error, which this session cannot fix: ${visible(why)}`;
       const event = recordEvent(record, session, {
         kind: 'alert',
@@ -263,7 +278,7 @@ async function check(
  * Removes the session's passing head, only when it exists: `update-ref -d` takes the packed-refs
  * lock even for a ref that is absent, and a lock left in the factory's clone is not the session's.
  */
-function clearPassed(repo: string, session: string, env: NodeJS.ProcessEnv) {
+export function clearPassed(repo: string, session: string, env: NodeJS.ProcessEnv) {
   const ref = passedRef(session);
   const found = readRef(repo, ref, env);
   if (found !== undefined) writeRef(repo, ref, found, undefined, env);

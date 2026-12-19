@@ -82,7 +82,9 @@ import { isTestFile } from '../../stations/edges.js';
 import { git } from '../branch.js';
 import { hashOnce } from '../failures.js';
 import { installDependencies, installs, type Installer } from './deps.js';
+import type { SessionRecord } from '../../hooks/session.js';
 import { readEvents } from '../../hooks/session-log.js';
+import { handOver, type Handover } from './handover.js';
 import { claudeLogin, loginRefused, refuseLogin } from './login.js';
 import {
   LaunchRefused,
@@ -729,7 +731,16 @@ function groupRunning(file: string, id: string, scan = new ProcScan()): string |
       `${file} cannot be read: ${visible(why)}; remove it once ps -eo pid,pgid,args shows nothing of session ${visible(id)}`,
     );
   }
-  const pgid = group.pgid as number;
+  return runningGroup(group as unknown as ReturnType<typeof groupRecord>, id, scan);
+}
+
+/** How `group`, session `id`'s, still runs, or undefined when nothing of it does. */
+function runningGroup(
+  group: ReturnType<typeof groupRecord>,
+  id: string,
+  scan: ProcScan,
+): string | undefined {
+  const { pgid } = group;
   if (group.boot !== scan.boot()) return undefined;
   const leader = scan.stat(pgid);
   if (leader !== undefined && leader[19] !== group.start) return undefined;
@@ -1115,11 +1126,13 @@ function liveCheck(
   passed: () => boolean,
   refusal: () => string,
 ) {
-  let assistant = false;
   const check: Read & {
+    /** Whether an assistant message came with the start's passed record seen. */
+    assistant: boolean;
     failure?: SessionFailed;
     line: (line: string) => string | undefined;
   } = {
+    assistant: false,
     peak: 0,
     longest: 0,
     turns: 0,
@@ -1150,12 +1163,12 @@ function liveCheck(
             check.ids.add(typeof id === 'string' ? id : `line ${String(check.lines)}`);
             check.turns = check.ids.size;
           }
-          if (!assistant && !passed())
+          if (!check.assistant && !passed())
             throw new SessionFailed(
               `its start check did not pass: it has no passed record by its first assistant message; ${refusal()}`,
               true,
             );
-          assistant = true;
+          check.assistant = true;
         } else if (m.type === 'result') {
           check.result = m;
           // Urgent, and checked here, so it holds whatever claude's exit status.
@@ -1388,6 +1401,8 @@ export interface LocalOptions {
    * `defaultLaunchers` is tested to leave it unset.
    */
   memoryStop?: string;
+  /** The hand-over after a session, in place of the real one. */
+  handover?: Handover;
 }
 
 export class LocalLauncher implements LocalSessionLauncher {
@@ -1767,12 +1782,13 @@ export class LocalLauncher implements LocalSessionLauncher {
         const proc = () => new ProcScan(this.options.proc);
         // Before the spawn: once claude runs, a failure here would stop it unrecorded.
         const boot = step("reading the kernel's boot id", () => proc().boot());
-        step("writing the session's settings and record", () => {
+        // The launcher's own copy: the hand-over never reads the file back.
+        const record = step("writing the session's settings and record", () => {
           const tests = this.testFiles(cwd);
           this.writeSettings(request, files, { clone: cwd, tmp, tests, folders });
-          const record = {
+          const written: SessionRecord = {
             ...{ role: request.role, item: request.item, station: request.station },
-            ...{ feature: request.feature, files: request.files, clone: cwd, model },
+            ...{ feature: request.feature, files: [...request.files], clone: cwd, model },
             project: realpathSync(request.project),
             role_version: roleVersion(manifest.release, role),
             ...{
@@ -1783,7 +1799,8 @@ export class LocalLauncher implements LocalSessionLauncher {
               tests,
             },
           };
-          writeFileSync(files.record, `${JSON.stringify(record, null, 2)}\n`, WRITE_ONCE);
+          writeFileSync(files.record, `${JSON.stringify(written, null, 2)}\n`, WRITE_ONCE);
+          return written;
         });
         const live = liveCheck(
           files.id,
@@ -1805,6 +1822,8 @@ export class LocalLauncher implements LocalSessionLauncher {
         // The installed factory's caps, never the clone's (T061).
         const { caps } = factoryPolicy().roles[request.role];
         const silence = this.options.silence ?? SILENCE;
+        /** The group as this process holds it, for the hand-over. */
+        let held: ReturnType<typeof groupRecord> | undefined;
         const began = Date.now();
         let heard = began;
         // From the spawn to the return, every failure is a session that ran on the Owner's plan.
@@ -1840,7 +1859,8 @@ export class LocalLauncher implements LocalSessionLauncher {
               started: (pgid) => {
                 ran.spawned = true;
                 ran.started = true;
-                writeWhole(group, `${JSON.stringify(groupRecord(pgid, boot, proc()))}\n`);
+                held = groupRecord(pgid, boot, proc());
+                writeWhole(group, `${JSON.stringify(held)}\n`);
               },
             });
           } catch (err) {
@@ -1925,10 +1945,12 @@ export class LocalLauncher implements LocalSessionLauncher {
         }
         // A blocked compaction: the item is too big for one session, which no retry changes.
         live.full = contextFull(this.options.home, files.id);
-        if (failure !== undefined && live.full) {
-          failure.message += `; its PreCompact hook blocked a compaction, so its context was full: the item is too big for one session; split it`;
-          failure.contextFull = true;
-        }
+        const noteFull = (failed: SessionFailed) => {
+          if (live.full !== true) return;
+          failed.message += `; its PreCompact hook blocked a compaction, so its context was full: the item is too big for one session; split it`;
+          failed.contextFull = true;
+        };
+        if (failure !== undefined) noteFull(failure);
         // What it reported, kept for every session that spawned, a failed one too.
         try {
           const ended = Date.now();
@@ -1941,6 +1963,31 @@ export class LocalLauncher implements LocalSessionLauncher {
           if (failure === undefined) failure = streamFailed(why);
           else failure.message += `; ${why}`;
         }
+        // Only a session that ended well hands its work over.
+        if (failure === undefined && outcome !== undefined)
+          try {
+            const finding = await (this.options.handover ?? handOver)({
+              ...{ record, id: files.id, home: this.options.home, env: this.options.env },
+              checked: live.assistant,
+              gone: async () => {
+                if (!ran.started) return true;
+                const at = held;
+                return (
+                  at !== undefined &&
+                  (await until(() => runningGroup(at, files.id, proc()) === undefined))
+                );
+              },
+            });
+            if (finding !== undefined) {
+              failure = streamFailed(`its work was not taken in: ${visible(finding)}`);
+              noteFull(failure);
+              failure.finding = visible(finding).replaceAll(login.token, '[REDACTED]');
+            }
+          } catch (err) {
+            const why = err instanceof Error ? err.message : String(err);
+            failure = streamFailed(`its work could not be taken in: ${visible(why)}`);
+            noteFull(failure);
+          }
         // A failure quotes claude's own output, which is never trusted to leave the token out.
         if (failure !== undefined)
           failure.message = failure.message.replaceAll(login.token, '[REDACTED]');
