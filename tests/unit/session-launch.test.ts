@@ -356,6 +356,25 @@ describe('LocalLauncher (research R8, R9)', () => {
       );
     });
 
+    it('cuts a 200 KiB finding, saying how much, and the next session launches with it', async () => {
+      const long = `${LOGIN} ${'x'.repeat(200 * 1024)}`;
+      const failed = setup({ handover: () => Promise.resolve(long) }).launch(REQUEST);
+      const finding = await failed.then(
+        () => '',
+        (err: unknown) => (err as SessionFailed).finding ?? '',
+      );
+      expect(finding.length).toBeLessThanOrEqual(2000);
+      expect(finding).toMatch(/^\[REDACTED\] x+ \[cut: \d+ more characters\]$/);
+      await expect(failed).rejects.toMatchObject({
+        message: `its work was not taken in: ${finding}`,
+      });
+      const t = setup();
+      await t.launch({ ...REQUEST, finding });
+      const prompt = t.sessions()[0]?.args.find((a) => a.includes(finding)) ?? '';
+      expect(prompt).not.toBe('');
+      expect(Buffer.byteLength(prompt)).toBeLessThan(128 * 1024);
+    });
+
     it('is the real one unless a test gives another', async () => {
       // A stand-in bwrap that prints nothing: the clone's HEAD cannot be read.
       await expect(setup({ handover: null }).launch(REQUEST)).rejects.toThrow(

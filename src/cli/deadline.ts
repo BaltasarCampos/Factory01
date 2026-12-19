@@ -3,12 +3,16 @@
 // already started, so no single timer can stop it: each takes the time left as its own timeout.
 import { EnvironmentError } from './env.js';
 
-let deadline: { at: number; ms: number } | undefined;
+let deadline: { at: number; ms: number; who: string } | undefined;
 
-/** `run` with every program it starts bounded, all together, by `ms`. */
-export async function withDeadline<T>(ms: number, run: () => Promise<T>): Promise<T> {
+/** `run` with every program it starts bounded, all together, by `ms`; its refusal names `who`. */
+export async function withDeadline<T>(
+  ms: number,
+  run: () => Promise<T>,
+  who = 'the Stop hook',
+): Promise<T> {
   const before = deadline;
-  deadline = { at: Date.now() + ms, ms };
+  deadline = { at: Date.now() + ms, ms, who };
   try {
     return await run();
   } finally {
@@ -33,9 +37,9 @@ export const clearDeadlineForTests = () => {
 
 /** The deadline's refusal: the factory's own limit, which the session cannot fix. */
 export class DeadlinePassed extends EnvironmentError {}
-const refusal = (ms: number) =>
+const refusal = ({ ms, who }: { ms: number; who: string }) =>
   new DeadlinePassed(
-    `the Stop hook ran past its ${String(ms / 1000)} s limit, so the factory could not check the session's output: the factory's own limit, which this session cannot fix`,
+    `${who} ran past its ${String(ms / 1000)} s limit, so the factory could not check the session's output: the factory's own limit, which this session cannot fix`,
   );
 
 /** A program's timeout, and how its end reads against the deadline. */
@@ -57,17 +61,17 @@ export interface Bound {
  */
 export function bound(cap?: number): Bound {
   if (deadline === undefined) return { timeout: cap, ended: () => undefined };
-  const { ms } = deadline;
-  const left = deadline.at - Date.now();
-  if (left <= 0) throw refusal(ms);
+  const running = deadline;
+  const left = running.at - Date.now();
+  if (left <= 0) throw refusal(running);
   const own = cap !== undefined && cap < left;
   return {
     timeout: own ? cap : left,
-    ended: (timedOut) => (timedOut ? (own ? undefined : refusal(ms)) : pastDeadline()),
+    ended: (timedOut) => (timedOut ? (own ? undefined : refusal(running)) : pastDeadline()),
   };
 }
 
 /** The deadline's refusal once it has passed, for a program that ended without finishing; else none. */
 export function pastDeadline(): DeadlinePassed | undefined {
-  return deadline !== undefined && Date.now() >= deadline.at ? refusal(deadline.ms) : undefined;
+  return deadline !== undefined && Date.now() >= deadline.at ? refusal(deadline) : undefined;
 }

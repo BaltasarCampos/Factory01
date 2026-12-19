@@ -4,7 +4,9 @@
 // the record it wrote, what its live check saw and the process group it holds, never
 // `session.json`, `passed.json`, the settings or the config folder again.
 import { lstatSync, realpathSync } from 'node:fs';
+import { withDeadline } from '../../cli/deadline.js';
 import { EnvironmentError } from '../../cli/env.js';
+import { STOP_DEADLINE } from '../../hooks/session-commits.js';
 import { sessionEvents, type SessionRecord } from '../../hooks/session.js';
 import { CHECKERS, checkOutput, clearPassed } from '../../hooks/stop.js';
 
@@ -35,6 +37,7 @@ function ownFolder(clone: string): boolean {
 export async function handOver(
   { record, id, home, env, checked, gone }: Taken,
   checkers = CHECKERS,
+  limit = STOP_DEADLINE,
 ): Promise<string | undefined> {
   // A station with no check yet ends with no passing head.
   if (checkers[record.station] === undefined) return undefined;
@@ -51,12 +54,15 @@ export async function handOver(
   const log = sessionEvents(home, id);
   if (lstatSync(log, { throwIfNoEntry: false })?.isFile() === false)
     throw new EnvironmentError(`its log ${log} is not a regular file`);
-  return checkOutput(
-    checkers,
-    record,
-    home,
-    id,
-    { cwd: record.clone, now: () => new Date(), env },
-    { again: true, passed: () => true, handOver: true },
-  );
+  // The Stop hook's limit, so that a stalled `gh` or git ends as the factory's own failure.
+  const check = () =>
+    checkOutput(
+      checkers,
+      record,
+      home,
+      id,
+      { cwd: record.clone, now: () => new Date(), env },
+      { again: true, passed: () => true, handOver: true },
+    );
+  return withDeadline(limit, check, 'the hand-over');
 }

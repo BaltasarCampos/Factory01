@@ -2,12 +2,13 @@
 // factory's own clone and checked there, by the launcher's own record; with the real bwrap and git.
 import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { handOver, type Taken } from '../../src/dispatcher/launcher/handover.js';
 import { passedRef } from '../../src/hooks/session-commits.js';
 import { passedPath, readSessionRecord, sessionFolder } from '../../src/hooks/session.js';
 import { makeRepo, runGit } from '../helpers/git-repo.js';
 import { dispatcherClone, recordSession, SESSION_ID } from '../helpers/session.js';
+import { tempDir } from '../helpers/keys.js';
 
 const FEATURE = 'specs/42-add-login';
 const BRANCH = 'claude/42-add-login';
@@ -120,6 +121,21 @@ describe("the launcher's hand-over (T086, 28-5c-7b-1)", () => {
     broken(t);
     await expect(handOver(t.taken)).rejects.toThrow(why);
   });
+
+  it('ends as the factory’s own failure when gh stalls, under its deadline', async () => {
+    const t = ended('intake', 1);
+    const bin = tempDir('gh-');
+    writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
+    // Intake's check runs gh with the process's own environment.
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+    try {
+      await expect(handOver(t.taken, undefined, 1000)).rejects.toThrow(
+        /^the hand-over ran past its 1 s limit/,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 20_000);
 
   it('does nothing at a station with no check, the Integrator’s', async () => {
     const t = ended('integrator', 6);

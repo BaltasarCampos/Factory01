@@ -1,8 +1,9 @@
 // Appending events (R12, FR-028): one JSON line per event, added with fs.appendFile only, so
 // earlier bytes are never rewritten. The writer fills `ts`; a caller's value is ignored.
-import { existsSync, readFileSync } from 'node:fs';
-import { appendFile, mkdir } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, open } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { EnvironmentError } from '../cli/env.js';
 import type { Event } from '../model/types.js';
 import { redact } from './redact.js';
 import { validateEvent } from './schema.js';
@@ -39,10 +40,19 @@ export async function appendEvent(
   const event = makeEvent(input, now);
   const path = typeof target === 'string' ? target : eventLogPath(target, event.ts);
   await mkdir(dirname(path), { recursive: true });
-  // A last line cut short (no newline) stays as it is; the new line starts on its own.
-  const text = existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
-  const lead = text.length > 0 && text[text.length - 1] !== 0x0a ? '\n' : '';
-  // Readable by the Owner alone, whoever creates the log first (T061).
-  await appendFile(path, `${lead}${JSON.stringify(event)}\n`, { mode: 0o600 });
+  // Never through a link. Readable by the Owner alone, whoever creates the log first (T061).
+  const { O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK, O_RDWR } = constants;
+  const log = await open(path, O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0o600);
+  try {
+    const stat = await log.stat();
+    if (!stat.isFile()) throw new EnvironmentError(`${path} is not a regular file`);
+    // A last line cut short (no newline) stays as it is; the new line starts on its own. Only the
+    // last byte is read, however long the log.
+    const last = Buffer.from('\n');
+    if (stat.size > 0) await log.read(last, 0, 1, stat.size - 1);
+    await log.appendFile(`${last[0] === 0x0a ? '' : '\n'}${JSON.stringify(event)}\n`);
+  } finally {
+    await log.close();
+  }
   return event;
 }
