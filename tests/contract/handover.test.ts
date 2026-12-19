@@ -1,13 +1,16 @@
 // The launcher's hand-over after a session (T086, slice 28-5c-7b-1): the work taken into the
 // factory's own clone and checked there, by the launcher's own record; with the real bwrap and git.
-import { mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { handOver, type Taken } from '../../src/dispatcher/launcher/handover.js';
 import { passedRef } from '../../src/hooks/session-commits.js';
+import { runStop } from '../../src/hooks/stop.js';
 import { passedPath, readSessionRecord, sessionFolder } from '../../src/hooks/session.js';
 import { makeRepo, runGit } from '../helpers/git-repo.js';
 import { dispatcherClone, recordSession, SESSION_ID } from '../helpers/session.js';
+import { tempDir } from '../helpers/keys.js';
 
 const FEATURE = 'specs/42-add-login';
 const BRANCH = 'claude/42-add-login';
@@ -16,16 +19,30 @@ const SPEC =
   '## Problem\n\nx\n\n## Non-goals\n\nx\n\n## Affected areas\n\nx\n\n- **AC-001** Given a, When b, Then c\n';
 const ASKING = `## Clarifications\n\n- Q1: Which sign-in?\n\n${SPEC}`;
 
+const PLAN =
+  '## Clarifications\n\n- Q1: Which database?\n\n## Assumptions\n\n- None\n\n| Estimated changed lines | 9 |\n\n## Constitution Check\n\n| I | ✅ |\n';
+const TASKS = '## Phase 1\n\n### Tests\n\n- [ ] T001 AC-001 · Files: tests/a.test.ts\n';
+
 /** A session of `role` that has ended: the launcher's record of it, its log and its clone. */
-function ended(role = 'spec', station = 2) {
+function ended(role = 'spec', station = 2, files: Record<string, string> = {}) {
   const r = makeRepo({ files: { '.factory/config': CONFIG } });
   r.checkout(BRANCH, { create: true });
-  r.commit({ [`${FEATURE}/.station.json`]: '{}\n' }, 'manifest');
+  r.commit({ [`${FEATURE}/.station.json`]: '{}\n', ...files }, 'manifest');
   r.push();
   const head = r.revParse('HEAD');
   const project = dispatcherClone(r);
   const { home, env, log } = recordSession({ role, station, clone: r.path, head, project });
   const record = readSessionRecord(home, SESSION_ID);
+  // The Stop hook's first stop, while the session's record and passed record still stand.
+  const hook = () => {
+    writeFileSync(passedPath(home, SESSION_ID), `${JSON.stringify({ session: SESSION_ID })}\n`);
+    const input = { session_id: SESSION_ID, cwd: r.path, hook_event_name: 'Stop' };
+    return runStop(input, { cwd: r.path, now: () => new Date(), env });
+  };
+  const saved = readFileSync(join(sessionFolder(home, SESSION_ID), 'session.json'));
+  const restore = () => {
+    writeFileSync(join(sessionFolder(home, SESSION_ID), 'session.json'), saved);
+  };
   // The launcher holds its own record: the hand-over never reads the files.
   rmSync(join(sessionFolder(home, SESSION_ID), 'session.json'));
   rmSync(passedPath(home, SESSION_ID), { force: true });
@@ -40,7 +57,13 @@ function ended(role = 'spec', station = 2) {
   };
   const ref = () =>
     runGit(project, ['for-each-ref', '--format=%(objectname)', passedRef(SESSION_ID)]);
-  return { r, head, project, log, taken, write, ref };
+  return {
+    ...{ r, head, project, log, taken, write, ref },
+    stop: () => {
+      restore();
+      return hook();
+    },
+  };
 }
 
 describe("the launcher's hand-over (T086, 28-5c-7b-1)", () => {
@@ -51,7 +74,7 @@ describe("the launcher's hand-over (T086, 28-5c-7b-1)", () => {
     expect(runGit(t.project, ['show', `${t.ref()}:${FEATURE}/spec.md`])).toBe(SPEC.trimEnd());
   });
 
-  it("returns the check's finding for incomplete output and leaves no passing head, a hook's included", async () => {
+  it("returns the check's finding for incomplete output and leaves no passing head, one already there included", async () => {
     const t = ended();
     runGit(t.project, ['update-ref', passedRef(SESSION_ID), t.head]);
     t.write(`${FEATURE}/spec.md`, '## Problem\n');
@@ -59,12 +82,34 @@ describe("the launcher's hand-over (T086, 28-5c-7b-1)", () => {
     expect(t.ref()).toBe('');
   });
 
-  it('fails nothing for a spec that only waits for the Owner, with no passing head', async () => {
-    const t = ended();
-    t.write(`${FEATURE}/spec.md`, ASKING);
-    await expect(handOver(t.taken)).resolves.toBeUndefined();
-    expect(t.ref()).toBe('');
-  });
+  it.each<[string, () => ReturnType<typeof ended>]>([
+    [
+      'spec',
+      () => {
+        const t = ended();
+        t.write(`${FEATURE}/spec.md`, ASKING);
+        return t;
+      },
+    ],
+    [
+      'plan',
+      () => {
+        const t = ended('planner', 3, { [`${FEATURE}/spec.md`]: SPEC });
+        t.write(`${FEATURE}/plan.md`, PLAN);
+        t.write(`${FEATURE}/tasks.md`, TASKS);
+        return t;
+      },
+    ],
+  ])(
+    'takes a %s that only waits for the Owner as complete: no block, and a passing head',
+    async (_name, waiting) => {
+      const t = waiting();
+      await expect(t.stop()).resolves.toEqual({ block: false });
+      expect(t.ref()).toBe('');
+      await expect(handOver(t.taken)).resolves.toBeUndefined();
+      expect(t.ref()).not.toBe('');
+    },
+  );
 
   it('refuses a rewritten history, nothing of it entering the factory’s clone', async () => {
     const t = ended('builder', 4);
@@ -120,6 +165,21 @@ describe("the launcher's hand-over (T086, 28-5c-7b-1)", () => {
     broken(t);
     await expect(handOver(t.taken)).rejects.toThrow(why);
   });
+
+  it('ends as the factory’s own failure when gh stalls, under its deadline', async () => {
+    const t = ended('intake', 1);
+    const bin = tempDir('gh-');
+    writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
+    // Intake's check runs gh with the process's own environment.
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+    try {
+      await expect(handOver(t.taken, undefined, 1000)).rejects.toThrow(
+        /^the hand-over ran past its 1 s limit/,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 20_000);
 
   it('does nothing at a station with no check, the Integrator’s', async () => {
     const t = ended('integrator', 6);

@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, statSync, symlinkSync } from 'node:fs';
+import { truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { appendEvent, eventLogPath, type EventInput } from '../../src/events/append.js';
@@ -213,6 +214,28 @@ describe('appendEvent (AC-048)', () => {
       'tool_call',
       'blocked',
     ]);
+  });
+
+  it('appends to a very large log without reading it whole', async () => {
+    const file = join(tempDir(), 'events.jsonl');
+    writeFileSync(file, '');
+    // Sparse, and past the 2 GiB a whole read refuses.
+    const size = 3 * 1024 ** 3;
+    truncateSync(file, size);
+    const written = await appendEvent(file, base);
+    const tail = Buffer.alloc(statSync(file).size - size);
+    const fd = openSync(file, 'r');
+    readSync(fd, tail, 0, tail.length, size);
+    closeSync(fd);
+    expect(tail.toString()).toBe(`\n${JSON.stringify(written)}\n`);
+  });
+
+  it('never appends through a link', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'other'), 'kept');
+    symlinkSync(join(dir, 'other'), join(dir, 'events.jsonl'));
+    await expect(appendEvent(join(dir, 'events.jsonl'), base)).rejects.toThrow(/ELOOP/);
+    expect(readFileSync(join(dir, 'other'), 'utf8')).toBe('kept');
   });
 
   it('refuses an invalid event and writes nothing', async () => {

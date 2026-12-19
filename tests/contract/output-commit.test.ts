@@ -6,6 +6,7 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -33,6 +34,7 @@ import {
 } from '../../src/hooks/session.js';
 import { runStop } from '../../src/hooks/stop.js';
 import { visible } from '../../src/notify/summary.js';
+import { handOver } from '../../src/dispatcher/launcher/handover.js';
 import { makeRepo, runGit } from '../helpers/git-repo.js';
 import { tempDir } from '../helpers/keys.js';
 import { dispatcherClone, recordSession, SESSION_ID } from '../helpers/session.js';
@@ -94,6 +96,16 @@ function issued(
       { session_id: SESSION_ID, cwd: r.path, hook_event_name: 'Stop', stop_hook_active: again },
       { cwd: r.path, now: () => new Date(), env },
     );
+  // The launcher's hand-over after the session, which alone writes to the factory's clone.
+  const hand = (more: NodeJS.ProcessEnv = {}, limit?: number, checked = true) =>
+    handOver(
+      {
+        ...{ record: record(), id: SESSION_ID, home, checked },
+        ...{ env: { ...process.env, ...env, ...more }, gone: () => Promise.resolve(true) },
+      },
+      undefined,
+      limit,
+    );
   // As the start check does: the session's log first, then its record that the start passed.
   const passed = () => {
     writeFileSync(log, '', { flag: 'a' });
@@ -122,6 +134,7 @@ function issued(
     ref,
     parentOf,
     stop,
+    hand,
     passed,
     events,
   };
@@ -327,6 +340,44 @@ describe("the Stop hook's own deadline (T086, 28-5c-1)", () => {
   }, 60_000);
 });
 
+describe("the Stop hook writes nothing to the factory's clone (T086, 28-5c-7b-2)", () => {
+  /** Every file of the factory's clone's `.git`, with its bytes. */
+  const clone = (t: ReturnType<typeof issued>) =>
+    readdirSync(join(t.project, '.git'), { recursive: true, withFileTypes: true })
+      .filter((f) => f.isFile())
+      .map((f) => join(f.parentPath, f.name))
+      .sort()
+      .map((f) => `${f} ${readFileSync(f).toString('base64')}`);
+  const scratch = (t: ReturnType<typeof issued>) =>
+    readdirSync(join(t.home, '.factory', 'sessions', SESSION_ID)).filter((n) => /-/.test(n));
+
+  it.each<[string, number, (t: ReturnType<typeof issued>) => void]>([
+    [
+      'a role the hook commits for',
+      5,
+      (t) => {
+        t.write(REPORT, VERIFY);
+      },
+    ],
+    [
+      'the Builder, whose pack it indexes',
+      4,
+      (t) => {
+        t.r.commit({ 'src/login.ts': 'b\n' }, 'work');
+      },
+    ],
+  ])('for %s: no object, ref or file, and no repository left', async (_name, station, work) => {
+    const t = issued(station === 4 ? 'builder' : 'reviewer', station);
+    work(t);
+    t.passed();
+    const before = clone(t);
+    await t.stop();
+    await t.stop(true);
+    expect(clone(t)).toEqual(before);
+    expect(scratch(t)).toEqual([]);
+  });
+});
+
 describe('the events commit the passing head names (T086, 28-5c-3b)', () => {
   const EVENTS = `${FEATURE}/events.jsonl`;
   // Two lines already on the branch, the last cut short, with bytes JSON.parse would rewrite.
@@ -339,6 +390,7 @@ describe('the events commit the passing head names (T086, 28-5c-3b)', () => {
     expect((await t.stop()).block).toBe(true);
     t.write(REPORT, VERIFY);
     expect(await t.stop()).toEqual({ block: false });
+    await expect(t.hand()).resolves.toBeUndefined();
 
     const passed = t.ref(passedRef(SESSION_ID));
     const checked = t.ref(sessionRef(SESSION_ID));
@@ -422,7 +474,7 @@ describe('the events commit the passing head names (T086, 28-5c-3b)', () => {
       t.passed();
       t.write(REPORT, VERIFY);
       writeFileSync(t.log, log(good(t)));
-      expect(await t.stop()).toEqual({ block: false });
+      await expect(t.hand()).resolves.toBeUndefined();
       const passed = t.ref(passedRef(SESSION_ID));
       expect(t.parentOf(passed)).toBe(t.ref(sessionRef(SESSION_ID)));
       const lines = appended(t, passed);
@@ -450,19 +502,18 @@ describe('the events commit the passing head names (T086, 28-5c-3b)', () => {
       },
       /^the session's log was missing, the factory's own fault/,
     ],
-  ])(
-    'keeps the passing head for %s, with one alert line in the events commit',
-    async (_name, make, why) => {
-      const t = issued();
-      t.passed();
-      t.write(REPORT, VERIFY);
-      make(t.log);
-      expect(await t.stop()).toEqual({ block: false });
-      const lines = appended(t, t.ref(passedRef(SESSION_ID)));
-      expect(lines).toHaveLength(1);
-      expect(lines[0]?.input_summary).toMatch(why);
-    },
-  );
+  ])('makes an events commit of one alert line for %s', (_name, make, why) => {
+    const t = issued();
+    t.passed();
+    t.write(REPORT, VERIFY);
+    make(t.log);
+    // Asked of the events commit itself: the hand-over refuses a log that is a folder.
+    const env = { ...process.env, ...t.env };
+    const made = commitEvents(t.record(), t.home, SESSION_ID, t.head, env, () => new Date());
+    const lines = appended(t, made.commit);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.input_summary).toMatch(why);
+  });
 
   it('blocks the first stop on a log on the branch that is a folder, and the second ends with no passing head, naming it and the way out', async () => {
     const t = issued('reviewer', 5, { [`${EVENTS}/x`]: 'x\n' });
@@ -474,10 +525,11 @@ describe('the events commit the passing head names (T086, 28-5c-3b)', () => {
     expect(first.block).toBe(true);
     expect(first.reason).toMatch(new RegExp(`^${why}$`));
     expect(await t.stop(true)).toEqual({ block: false });
+    await expect(t.hand()).resolves.toMatch(new RegExp(why));
     unmade(t, new RegExp(`^second stop, ended with no passing head: ${why}$`));
   });
 
-  it('blocks the first stop when the deadline passes inside the events commit, and the second still records a passing head', async () => {
+  it('fails the hand-over when the deadline passes inside the events commit, recording no passing head', async () => {
     const t = issued();
     t.passed();
     t.write(REPORT, VERIFY);
@@ -489,16 +541,11 @@ describe('the events commit the passing head names (T086, 28-5c-3b)', () => {
     const marker = join(bin, 'reached');
     const script = `#!/bin/sh\ncase "$*" in *"station 5 events"*) touch '${marker}'; sleep 30;; esac\nexec ${git} "$@"\n`;
     writeFileSync(join(bin, 'git'), script, { mode: 0o755 });
-    const env = { ...t.env, PATH: `${bin}:${process.env.PATH ?? ''}` };
-    const input = { session_id: SESSION_ID, cwd: t.r.path, hook_event_name: 'Stop' };
-    await expect(
-      runStop(input, { cwd: t.r.path, now: () => new Date(), env }, undefined, 4000),
-    ).rejects.toThrow(/^the Stop hook ran past its 4 s limit/);
+    await expect(t.hand({ PATH: `${bin}:${process.env.PATH ?? ''}` }, 4000)).rejects.toThrow(
+      /^the hand-over ran past its 4 s limit/,
+    );
     expect(existsSync(marker)).toBe(true);
     expect(t.ref(passedRef(SESSION_ID))).toBe('');
-    expect(t.events().at(-1)?.kind).toBe('blocked');
-    expect(await t.stop(true)).toEqual({ block: false });
-    expect(t.parentOf(t.ref(passedRef(SESSION_ID)))).toBe(t.ref(sessionRef(SESSION_ID)));
   }, 60_000);
 
   /** The events commit with small limits: the session's log `log` lines, the branch's `old`. */
@@ -594,7 +641,7 @@ describe('the events commit the passing head names (T086, 28-5c-3b)', () => {
     t.passed();
     t.write(REPORT, VERIFY);
     writeFileSync(t.log, `${good(t)}\n`);
-    expect(await t.stop()).toEqual({ block: false });
+    await expect(t.hand()).resolves.toBeUndefined();
     expect(t.parentOf(t.ref(passedRef(SESSION_ID)))).toBe(t.ref(sessionRef(SESSION_ID)));
     expect(t.events().at(-1)).toMatchObject({ kind: 'alert' });
     expect(t.events().at(-1)?.input_summary).toMatch(/events\.jsonl is full, past 48 MiB/);
@@ -608,7 +655,7 @@ describe('the events commit the passing head names (T086, 28-5c-3b)', () => {
       t.write(REPORT, VERIFY);
       writeFileSync(t.log, `${good(t)}\n`);
       chmodSync(t.log, 0o444);
-      await expect(t.stop()).rejects.toThrow(/EACCES/);
+      await expect(t.hand()).rejects.toThrow(/EACCES/);
       expect(t.parentOf(t.ref(passedRef(SESSION_ID)))).toBe(t.ref(sessionRef(SESSION_ID)));
     },
     60_000,
@@ -629,7 +676,7 @@ function rmFeature(t: ReturnType<typeof issued>) {
 
 describe('the passing head and the second stop (T086, 28-5b-2)', () => {
   it.each([sessionRef(SESSION_ID), passedRef(SESSION_ID)])(
-    'fails, never overwriting it, when another hook moves %s under it',
+    'fails, never overwriting it, when another process moves %s under it',
     async (ref) => {
       const t = issued();
       t.passed();
@@ -638,30 +685,26 @@ describe('the passing head and the second stop (T086, 28-5b-2)', () => {
       const git = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
       const race = `case " $* " in *" update-ref ${ref} "*) ${git} update-ref ${ref} ${t.head};; esac`;
       writeFileSync(join(bin, 'git'), `#!/bin/sh\n${race}\nexec ${git} "$@"\n`, { mode: 0o755 });
-      const env = { ...t.env, PATH: `${bin}:${process.env.PATH ?? ''}` };
-      const input = { session_id: SESSION_ID, cwd: t.r.path, hook_event_name: 'Stop' };
-      await expect(runStop(input, { cwd: t.r.path, now: () => new Date(), env })).rejects.toThrow(
-        /^another run of the Stop hook wrote .* at the same time: the factory's own error, which this session cannot fix; check that the pin registers each hook once \(git: .*(already exists|but expected)/,
+      await expect(t.hand({ PATH: `${bin}:${process.env.PATH ?? ''}` })).rejects.toThrow(
+        /^another process wrote .* at the same time: the factory's own error, which this session cannot fix; check that only one factory runs this project \(git: .*(already exists|but expected)/,
       );
       expect(t.ref(ref)).toBe(t.head);
     },
   );
 
-  it('fails, never removing it, when another hook moves the passing head before its removal', async () => {
+  it('fails, never removing it, when another process moves the passing head before its removal', async () => {
     const t = issued();
     t.passed();
     t.write(REPORT, VERIFY);
-    expect(await t.stop()).toEqual({ block: false });
+    await expect(t.hand()).resolves.toBeUndefined();
     const ref = passedRef(SESSION_ID);
     expect(t.ref(ref)).not.toBe(t.head);
     const bin = tempDir('racing-git-');
     const git = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
     const race = `case " $* " in *" update-ref -d ${ref} "*) ${git} update-ref ${ref} ${t.head};; esac`;
     writeFileSync(join(bin, 'git'), `#!/bin/sh\n${race}\nexec ${git} "$@"\n`, { mode: 0o755 });
-    const env = { ...t.env, PATH: `${bin}:${process.env.PATH ?? ''}` };
-    const input = { session_id: SESSION_ID, cwd: t.r.path, hook_event_name: 'Stop' };
-    await expect(runStop(input, { cwd: t.r.path, now: () => new Date(), env })).rejects.toThrow(
-      /^another run of the Stop hook wrote refs\/.* at the same time: .*check that the pin registers each hook once/,
+    await expect(t.hand({ PATH: `${bin}:${process.env.PATH ?? ''}` })).rejects.toThrow(
+      /^another process wrote refs\/.* at the same time: .*check that only one factory runs/,
     );
     expect(t.ref(ref)).toBe(t.head);
   });
@@ -674,22 +717,22 @@ describe('the passing head and the second stop (T086, 28-5b-2)', () => {
     const lock = join(common, `${sessionRef(SESSION_ID)}.lock`);
     mkdirSync(dirname(lock), { recursive: true });
     writeFileSync(lock, '');
-    const refused = t.stop();
+    const refused = t.hand();
     await expect(refused).rejects.toThrow(
       /^the factory could not write refs\/factory\/sessions\/\S+ in .*\(git: .*\.lock.*\); if no git is running, remove the \.lock file git names$/,
     );
-    await expect(refused).rejects.not.toThrow(/another run of the Stop hook/);
+    await expect(refused).rejects.not.toThrow(/another process wrote/);
   });
 
   it('names a leftover packed-refs.lock on the removal of the passing head, keeping it', async () => {
     const t = issued();
     t.passed();
     t.write(REPORT, VERIFY);
-    expect(await t.stop()).toEqual({ block: false });
+    await expect(t.hand()).resolves.toBeUndefined();
     const at = t.ref(passedRef(SESSION_ID));
     const common = runGit(t.project, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
     writeFileSync(join(common, 'packed-refs.lock'), '');
-    await expect(t.stop()).rejects.toThrow(
+    await expect(t.hand()).rejects.toThrow(
       /^the factory could not write refs\/factory\/passed\/\S+ in .*packed-refs\.lock.*; if no git is running, remove the \.lock file git names$/,
     );
     expect(t.ref(passedRef(SESSION_ID))).toBe(at);
@@ -704,7 +747,7 @@ describe('the passing head and the second stop (T086, 28-5b-2)', () => {
       const common = runGit(t.project, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
       mkdirSync(dirname(join(common, ref)), { recursive: true });
       writeFileSync(join(common, ref), 'not a commit\n');
-      await expect(t.stop()).rejects.toThrow(
+      await expect(t.hand()).rejects.toThrow(
         new RegExp(`^the factory could not read ${ref} in .*, which this session cannot fix: `),
       );
       expect(readFileSync(join(common, ref), 'utf8')).toBe('not a commit\n');
@@ -724,40 +767,34 @@ describe('the passing head and the second stop (T086, 28-5b-2)', () => {
     );
   });
 
-  it('records the passing head only for a session whose start passed, and never for a failing check', async () => {
+  it('records the passing head only for a session whose start was seen, never for a failing check or in the hook', async () => {
     const t = issued();
-    t.write(REPORT, VERIFY.replace('pass', 'fail'));
     t.passed();
+    t.write(REPORT, VERIFY.replace('pass', 'fail'));
+    // The hook's blocked stop gives the events commit a line.
     expect((await t.stop()).block).toBe(true);
+    await expect(t.hand()).resolves.toMatch(/Review: fail/);
     expect(t.ref(passedRef(SESSION_ID))).toBe('');
     t.write(REPORT, VERIFY);
     expect(await t.stop()).toEqual({ block: false });
+    expect(t.ref(passedRef(SESSION_ID))).toBe('');
+    await expect(t.hand()).resolves.toBeUndefined();
     // The events commit on the head the check passed (28-5c-3b).
     expect(t.parentOf(passedRef(SESSION_ID))).toBe(t.ref(sessionRef(SESSION_ID)));
-    // A later stop that fails removes it: the ref names the commit the last stop passed at.
+    // A later check that fails removes it: the ref names the commit the last one passed at.
     t.write(REPORT, VERIFY.replace('pass', 'fail'));
-    expect((await t.stop()).block).toBe(true);
+    await expect(t.hand()).resolves.toMatch(/Review: fail/);
     expect(t.ref(passedRef(SESSION_ID))).toBe('');
-    // A start record naming another session is not a passed start.
     t.write(REPORT, VERIFY);
-    writeFileSync(passedPath(t.home, SESSION_ID), '{"session":"another"}\n');
-    expect(await t.stop()).toEqual({ block: false });
+    await expect(t.hand({}, undefined, false)).rejects.toThrow(/start check was never seen/);
     expect(t.ref(passedRef(SESSION_ID))).toBe('');
-
-    const u = issued();
-    u.write(REPORT, VERIFY);
-    expect(await u.stop()).toEqual({ block: false });
-    expect(u.ref(sessionRef(SESSION_ID))).not.toBe('');
-    expect(u.ref(passedRef(SESSION_ID))).toBe('');
-    // Five stops on two branches: about 2.5 s alone, past 5 s under the whole suite's load.
   }, 15_000);
 
-  it('checks again at the second stop, recording a passing head, and never blocks it', async () => {
+  it('checks again at the second stop, never blocking it, and records no passing head', async () => {
     const t = issued();
     t.passed();
     t.write(REPORT, VERIFY.replace('pass', 'fail'));
     expect(await t.stop(true)).toEqual({ block: false });
-    expect(t.ref(passedRef(SESSION_ID))).toBe('');
     expect(t.events().at(-1)).toMatchObject({
       kind: 'alert',
       input_summary: expect.stringMatching(
@@ -765,9 +802,10 @@ describe('the passing head and the second stop (T086, 28-5b-2)', () => {
       ) as string,
     });
     t.write(REPORT, VERIFY);
+    const logged = t.events().length;
     expect(await t.stop(true)).toEqual({ block: false });
-    // The events commit on the head the check passed (28-5c-3b).
-    expect(t.parentOf(passedRef(SESSION_ID))).toBe(t.ref(sessionRef(SESSION_ID)));
+    expect(t.events()).toHaveLength(logged);
+    expect(t.ref(passedRef(SESSION_ID))).toBe('');
   });
 
   it('passes with a stale packed-refs lock in the factory clone when there is no passing head to remove', async () => {
@@ -776,7 +814,7 @@ describe('the passing head and the second stop (T086, 28-5b-2)', () => {
     t.write(REPORT, VERIFY);
     const common = runGit(t.project, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
     writeFileSync(join(common, 'packed-refs.lock'), '');
-    expect(await t.stop()).toEqual({ block: false });
+    await expect(t.hand()).resolves.toBeUndefined();
     expect(t.ref(passedRef(SESSION_ID))).toBe(t.ref(sessionRef(SESSION_ID)));
   });
 
@@ -848,7 +886,7 @@ describe('the passing head and the second stop (T086, 28-5b-2)', () => {
       const t = issued();
       t.write(REPORT, VERIFY);
       make(t);
-      expect(await t.stop(), name).toEqual({ block: false });
+      await expect(t.hand(), name).resolves.toBeUndefined();
       const commit = t.ref(sessionRef(SESSION_ID));
       expect(runGit(t.project, ['show', `${commit}:${REPORT}`]), name).toBe(VERIFY.trim());
       const alerts = t.events().filter((e) => e.kind === 'alert');
@@ -897,7 +935,7 @@ describe("Test's output: only new test files, and their snapshots (T086, 28-5b-3
     t.passed();
     t.write(NEW, 'it("b")\n');
     t.write(SNAPSHOT, 'exports[`b`] = 1;\n');
-    expect(await t.stop()).toEqual({ block: false });
+    await expect(t.hand()).resolves.toBeUndefined();
     const commit = t.ref(passedRef(SESSION_ID));
     const git = (args: string[]) => runGit(t.project, args);
     expect(git(['diff-tree', '--no-commit-id', '--name-only', '-r', commit]).split('\n')).toEqual([
@@ -932,6 +970,7 @@ describe("Test's output: only new test files, and their snapshots (T086, 28-5b-3
     expect(reason).toContain(
       `an existing test file changed or deleted, never committed: ${EXISTING}; restore it; Test's output is only new test files`,
     );
+    await expect(t.hand()).resolves.toContain('never committed');
     expect(t.ref(sessionRef(SESSION_ID))).toBe('');
   });
 
@@ -943,7 +982,7 @@ describe("Test's output: only new test files, and their snapshots (T086, 28-5b-3
     t.write('src/login.ts', 'changed\n');
     t.write('node_modules/x/a.test.ts', 'x\n');
     t.write('tests/node_modules/b.test.ts', 'x\n');
-    expect(await t.stop()).toEqual({ block: false });
+    await expect(t.hand()).resolves.toBeUndefined();
     const commit = t.ref(sessionRef(SESSION_ID));
     expect(runGit(t.project, ['diff-tree', '--no-commit-id', '--name-only', '-r', commit])).toBe(
       NEW,
@@ -1095,7 +1134,7 @@ describe("Test's output: only new test files, and their snapshots (T086, 28-5b-3
     const t = issued('test', 5, many, []);
     t.passed();
     t.write(NEW, 'it("b")\n');
-    expect(await t.stop()).toEqual({ block: false });
+    await expect(t.hand()).resolves.toBeUndefined();
     expect(
       runGit(t.project, [
         'diff-tree',

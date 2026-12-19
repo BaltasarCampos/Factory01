@@ -178,6 +178,17 @@ function fenced(text: string): string {
   return `${fence}text\n${shown}\n${fence}`;
 }
 
+/** The most of a check's finding kept: the prompt is one argument, which Linux caps at 128 KiB. */
+const MAX_FINDING = 2000;
+
+/** `text` in at most `MAX_FINDING` characters, saying how much was cut. */
+function cut(text: string): string {
+  if (text.length <= MAX_FINDING) return text;
+  // Room for the note; no half of a surrogate pair is left at the end.
+  const kept = text.slice(0, MAX_FINDING - 50).replace(/[\ud800-\udbff]$/, '');
+  return `${kept} [cut: ${String(text.length - kept.length)} more characters]`;
+}
+
 /** The prompt's line after a session whose work the check refused: its finding, fenced. */
 const findingLine = (finding: string) =>
   [
@@ -1979,9 +1990,11 @@ export class LocalLauncher implements LocalSessionLauncher {
               },
             });
             if (finding !== undefined) {
-              failure = streamFailed(`its work was not taken in: ${visible(finding)}`);
+              // Redacted before the cut, so that no part of the token is left at its edge.
+              const shown = cut(visible(finding).replaceAll(login.token, '[REDACTED]'));
+              failure = streamFailed(`its work was not taken in: ${shown}`);
               noteFull(failure);
-              failure.finding = visible(finding).replaceAll(login.token, '[REDACTED]');
+              failure.finding = shown;
             }
           } catch (err) {
             const why = err instanceof Error ? err.message : String(err);

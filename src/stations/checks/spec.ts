@@ -284,7 +284,9 @@ export function specStopCheck(at: SessionOutput): CheckResult {
   const files = featureFiles(at, ['spec.md']);
   const spec = files.text['spec.md'];
   if (spec === undefined) return { complete: false, missing: files.missing };
-  return checkSpec(spec, committedAnswers(at));
+  const result = checkSpec(spec, committedAnswers(at));
+  // Waiting for the Owner's answers is a complete stop: the dispatcher holds the station.
+  return result.waiting ? { complete: true } : result;
 }
 
 /** The Owner's answers as committed in the feature folder at the session's head. */

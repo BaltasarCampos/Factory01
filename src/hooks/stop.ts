@@ -3,16 +3,21 @@
 // (Define in slice 12, T045; the others in slice 14, T057; Intake in slice 16b; Build in slice
 // 26e-1, T174); a station without one fails closed (Owner decision, slice 7 note B).
 //
-// After one forced continuation (`stop_hook_active`) the session may end: the check runs again
-// and a passing head is still recorded, but the stop is never blocked twice. Only a session whose
-// start passed gets a passing head, under `refs/factory/passed/<id>` (slice 28-5b-2).
+// The check is only so that the session can still fix its output (Owner decision 2026-12-17, the
+// hand-over): the hook takes the work into a bare repository in the session's folder, which
+// borrows the factory clone's objects and is removed after the stop, writes nothing to that
+// clone, and its result is never evidence. The launcher's hand-over records the passing head.
+// After one forced continuation (`stop_hook_active`) the session may end: the check runs again,
+// but the stop is never blocked twice.
 //
 // The role, station, item, clone and repository come from the session's record
 // (src/hooks/session.ts), never from the clone, and a blocked stop is logged in the session's own
 // log, Define's and Intake's included. No factory git runs in the clone: its head is read inside
-// the factory's sandbox into the factory's own clone (session-commits.ts), and checked there; for
-// the roles that commit nothing, the hook commits their output there itself (output-commit.ts).
+// the factory's sandbox into the factory's repository (session-commits.ts), and checked there; for
+// the roles that commit nothing, the factory commits their output there itself (output-commit.ts).
+import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { EnvironmentError } from '../cli/env.js';
 import { STATIONS, type Station } from '../model/types.js';
 import { visible } from '../notify/summary.js';
@@ -24,9 +29,10 @@ import { securityStopCheck } from '../stations/checks/security.js';
 import { specStopCheck } from '../stations/checks/spec.js';
 import { verifyStopCheck } from '../stations/checks/verify.js';
 import type { HookContext, HookInput, HookResult } from './log.js';
-import { belowLogs, commitEvents, LogNotFile } from './events-commit.js';
+import { belowLogs, commitEvents, LogNotFile, logRefusal } from './events-commit.js';
 import { HOOK_COMMITS, hookOutput, type Outside } from './output-commit.js';
 import {
+  borrowingRepo,
   passedRef,
   readRef,
   sessionOutput,
@@ -37,15 +43,15 @@ import {
 } from './session-commits.js';
 import {
   logBlocked,
-  hasPassed,
   readSessionRecord,
   recordEvent,
   sessionEvents,
+  sessionFolder,
   sessionId,
   type SessionRecord,
 } from './session.js';
 import { appendEvent } from '../events/append.js';
-import { DeadlinePassed, withDeadline } from '../cli/deadline.js';
+import { withDeadline } from '../cli/deadline.js';
 
 export interface CheckResult {
   complete: boolean;
@@ -71,7 +77,7 @@ function intakeStopCheck(r: SessionRecord): CheckResult | Promise<CheckResult> {
 }
 
 /**
- * Output checkers by station, each reading the session's head in the factory's own clone, but
+ * Output checkers by station, each reading the session's head in the factory's repository, but
  * Intake's, which reads GitHub; a station without one fails closed. Verify has two outputs, so
  * the record's role picks Security's report or the review (T168).
  */
@@ -97,9 +103,10 @@ export const CHECKERS: Partial<Record<Station, StationChecker>> = {
 export interface Judged {
   /** The second stop, or the hand-over: nothing checks again after it. */
   again: boolean;
-  /** Whether the session's start passed: the hook's passed record, or what the launcher saw. */
-  passed: () => boolean;
-  /** The launcher's: a stop waiting for the Owner is refused nothing, a failed commit throws. */
+  /**
+   * The launcher's: the work is taken into the factory's own clone, and a pass records the
+   * passing head there. The Stop hook's writes nothing to that clone.
+   */
   handOver?: boolean;
 }
 
@@ -124,7 +131,7 @@ async function stop(
     const record = readSessionRecord(home, session);
     let reason: string | undefined;
     try {
-      const judged = { again: false, passed: () => hasPassed(home, session) };
+      const judged = { again: false };
       reason = await checkOutput(checkers, record, home, session, ctx, judged);
     } catch (err) {
       // The factory's own failure blocks the stop too, and is logged as every block is.
@@ -150,7 +157,7 @@ async function stop(
   try {
     session = sessionId(input.session_id);
     record = readSessionRecord(home, session);
-    const judged = { again: true, passed: () => hasPassed(home, session) };
+    const judged = { again: true };
     reason = await checkOutput(checkers, record, home, session, ctx, judged);
   } catch (err) {
     reason = `the factory's own check failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -172,8 +179,8 @@ async function stop(
 }
 
 /**
- * The station's check of the session's output; undefined when it passes, else why not. The passing
- * head is removed before the output is read, so it always names the commit the last stop passed at.
+ * The station's check of the session's output; undefined when it passes, else why not. Only the
+ * hand-over writes to the factory's clone.
  */
 export async function checkOutput(
   table: Partial<Record<Station, StationChecker>>,
@@ -181,95 +188,99 @@ export async function checkOutput(
   home: string,
   session: string,
   ctx: HookContext,
-  { again, passed, handOver }: Judged,
+  { again, handOver }: Judged,
 ): Promise<string | undefined> {
   const env = { ...process.env, ...ctx.env };
   const checker = table[record.station];
   const name = STATIONS[record.station];
   if (checker === undefined)
     return `no output checker for station ${String(record.station)} (${name}) in this build; the session cannot confirm its output`;
-  // Read once, when a checker asks: Intake's never does, and has no passing head. Every checker
-  // that reads the output reads it first, so the passing head goes at the start of its check.
+  // Read once, when a checker asks: Intake's never does, and has no passing head.
   let output: (SessionOutput & Partial<Outside>) | undefined;
+  // The record with the repository the work is taken into: the factory's clone for the hand-over,
+  // else one of the stop's own in the session's folder.
+  let into = record;
+  let scratch: string | undefined;
   const read = () => {
-    clearPassed(record.project, session, env);
-    return HOOK_COMMITS.includes(record.role)
-      ? hookOutput(record, home, session, env)
-      : sessionOutput(record, home, session, env);
+    if (handOver !== true) {
+      scratch = mkdtempSync(join(sessionFolder(home, session), 'stop-'));
+      into = { ...record, project: borrowingRepo(record.project, scratch, env) };
+    }
+    return HOOK_COMMITS.includes(into.role)
+      ? hookOutput(into, home, session, env)
+      : sessionOutput(into, home, session, env);
   };
   const at = () => (output ??= read());
-  let result: CheckResult;
   try {
-    result = await checker(record, at);
-  } catch (err) {
-    if (!(err instanceof UnreadableHead)) throw err;
-    return `station ${name} output cannot be read: ${err.message}`;
-  }
-  // A passing head needs the output read; Intake's, from GitHub, never has one.
-  if (result.complete && output === undefined && record.station !== 1)
-    throw new EnvironmentError(
-      `the station ${name} check passed without reading the session's output, so it has no passing head: the factory's own error`,
-    );
-  // Once per session: at the stop that passes, or at the second, never blocked.
-  if (output !== undefined && (result.complete || again)) {
-    const summary = outsideSummary(record.role, output);
-    if (summary !== undefined) {
-      const event = recordEvent(record, session, {
-        kind: 'alert',
-        tool: 'Stop',
-        input_summary: summary,
-      });
-      await appendEvent(sessionEvents(home, session), event, ctx.now);
-    }
-  }
-  // A path below an event log makes it a folder, which no events commit can append to.
-  const below = output === undefined ? [] : belowLogs(output, env);
-  if (below.length > 0) {
-    const shown =
-      below.slice(0, 10).join(', ') +
-      (below.length > 10 ? `, and ${String(below.length - 10)} more` : '');
-    return `${shown}: below an event log, which only the factory appends to; remove them in a new commit`;
-  }
-  // Waiting for the Owner's answers is a valid stop, never a failed session: no passing head.
-  if (!result.complete && handOver === true && result.waiting === true) return undefined;
-  if (!result.complete)
-    return `station ${name} output is incomplete: ${(result.missing ?? ['see the station prompt']).join(', ')}`;
-  // Passed: the head is recorded only for a session whose start passed, and only once read.
-  if (output !== undefined && passed()) {
-    // The passing head names the events commit on the head the check passed; with none, no
-    // passing head, and an alert says why.
-    let made: ReturnType<typeof commitEvents>;
+    let result: CheckResult;
     try {
-      made = commitEvents(record, home, session, output.commit, env, ctx.now);
+      result = await checker(record, at);
     } catch (err) {
-      // Past the deadline the first stop blocks, so that the second checks again.
-      if (err instanceof DeadlinePassed) throw err;
-      const why = err instanceof Error ? err.message : String(err);
-      // A log the session's commits made a link, executable or a gitlink: its forced turn can
-      // remove it, and the second stop ends with no passing head and the alert.
-      if (err instanceof LogNotFile) return why;
-      if (handOver === true) throw err;
-      const summary = `no passing head: the factory could not append the session's log to the item's event log, its own error, which this session cannot fix: ${visible(why)}`;
-      const event = recordEvent(record, session, {
-        kind: 'alert',
-        tool: 'Stop',
-        input_summary: summary,
-      });
-      await appendEvent(sessionEvents(home, session), event, ctx.now);
-      return undefined;
+      if (!(err instanceof UnreadableHead)) throw err;
+      return `station ${name} output cannot be read: ${err.message}`;
     }
-    // Outside the try, and after the head: a log that cannot take this alert is not a failed
-    // events commit, so it neither costs the passing head nor reads as that cause.
-    // Removed before the output was read: a ref there now is another hook's.
-    writeRef(output.repo, passedRef(session), '', made.commit, env);
-    if (made.full !== undefined) {
-      const fields = { kind: 'alert' as const, tool: 'Stop', input_summary: made.full };
-      await appendEvent(
-        sessionEvents(home, session),
-        recordEvent(record, session, fields),
-        ctx.now,
+    // A passing head needs the output read; Intake's, from GitHub, never has one.
+    if (result.complete && output === undefined && record.station !== 1)
+      throw new EnvironmentError(
+        `the station ${name} check passed without reading the session's output, so it has no passing head: the factory's own error`,
       );
+    // Once per session: at the stop that passes, or at the second, never blocked.
+    if (output !== undefined && (result.complete || again)) {
+      const summary = outsideSummary(record.role, output);
+      if (summary !== undefined) {
+        const event = recordEvent(record, session, {
+          kind: 'alert',
+          tool: 'Stop',
+          input_summary: summary,
+        });
+        await appendEvent(sessionEvents(home, session), event, ctx.now);
+      }
     }
+    // A path below an event log makes it a folder, which no events commit can append to.
+    const below = output === undefined ? [] : belowLogs(output, env);
+    if (below.length > 0) {
+      const shown =
+        below.slice(0, 10).join(', ') +
+        (below.length > 10 ? `, and ${String(below.length - 10)} more` : '');
+      return `${shown}: below an event log, which only the factory appends to; remove them in a new commit`;
+    }
+    if (!result.complete)
+      return `station ${name} output is incomplete: ${(result.missing ?? ['see the station prompt']).join(', ')}`;
+    if (output === undefined) return undefined;
+    // The hook only says what the session can still fix: a log that is no file, in its forced turn.
+    if (handOver !== true) return logRefusal(into, output.commit, env);
+    return await recordPassed(record, home, session, output, env, ctx);
+  } finally {
+    if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * The hand-over's last step: the events commit on the head the check passed, and the passing head
+ * naming it. A log that is no regular file is the session's own fault; else a failure throws.
+ */
+async function recordPassed(
+  record: SessionRecord,
+  home: string,
+  session: string,
+  output: SessionOutput,
+  env: NodeJS.ProcessEnv,
+  ctx: HookContext,
+): Promise<string | undefined> {
+  let made: ReturnType<typeof commitEvents>;
+  try {
+    made = commitEvents(record, home, session, output.commit, env, ctx.now);
+  } catch (err) {
+    if (err instanceof LogNotFile) return err.message;
+    throw err;
+  }
+  // Outside the try, and after the head: a log that cannot take this alert is not a failed
+  // events commit, so it neither costs the passing head nor reads as that cause.
+  // The hand-over removed it first: a ref there now is another's.
+  writeRef(output.repo, passedRef(session), '', made.commit, env);
+  if (made.full !== undefined) {
+    const fields = { kind: 'alert' as const, tool: 'Stop', input_summary: made.full };
+    await appendEvent(sessionEvents(home, session), recordEvent(record, session, fields), ctx.now);
   }
   return undefined;
 }
