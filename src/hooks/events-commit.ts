@@ -1,4 +1,4 @@
-// The events commit (T086, slice 28-5c-3b): at a stop that passes, the session's own log, which
+// The events commit (T086, slice 28-5c-3b): at the hand-over's passing check, the session's own log, which
 // its hooks wrote under `~/.factory/sessions/<id>/`, is appended to the work item's event log in a
 // commit of the factory's own on the head the check passed, and the passing head names that
 // commit. Its parent is exactly that head, it changes only the log, every line already there stays
@@ -87,6 +87,21 @@ function logAt(record: SessionRecord, head: string, path: string, env: NodeJS.Pr
   if (blob.status !== 0)
     throw new EnvironmentError(`git cat-file in ${repo} failed: ${visible(blob.stderr)}`);
   return blob.stdout;
+}
+
+/** Why no events commit can be made on `head`, for the session to fix: its log is no file. */
+export function logRefusal(
+  record: SessionRecord,
+  head: string,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  try {
+    logAt(record, head, eventsPath(record), env);
+  } catch (err) {
+    if (!(err instanceof LogNotFile)) throw err;
+    return err.message;
+  }
+  return undefined;
 }
 
 /** Whether the log's last line is the factory's `LOG_FULL` line. */

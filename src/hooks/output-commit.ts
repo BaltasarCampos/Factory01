@@ -1,10 +1,11 @@
-// The Stop hook's commit for the roles that commit nothing themselves, Spec, Planner, the
-// Reviewer and Security (T086, slice 28-5b). Their output files are read from the session's clone
-// only inside the factory's read-only sandbox, each a regular file with no link on its path, and
-// committed in the factory's own clone with plumbing: a temporary index on the head the session
-// was issued, a fixed factory author per role, the `Factory-Role` and `Factory-Item` trailers and
-// none of the Owner's git config. Only the role's own paths, from the installed `roles.yaml`, are
-// ever read; a change anywhere else is never committed and is named in the session's log.
+// The factory's commit, at a stop or the hand-over, for the roles that commit nothing themselves,
+// Spec, Planner, the Reviewer and Security (T086, slice 28-5b). Their output files are read from
+// the session's clone only inside the factory's read-only sandbox, each a regular file with no link
+// on its path, and committed in the factory's repository with plumbing: a temporary index on the
+// head the session was issued, a fixed factory author per role, the `Factory-Role` and
+// `Factory-Item` trailers and none of the Owner's git config. Only the role's own paths, from the
+// installed `roles.yaml`, are ever read; a change anywhere else is never committed and is named in
+// the session's log.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { EnvironmentError } from '../cli/env.js';
@@ -26,7 +27,7 @@ import {
 } from './session-commits.js';
 import { sessionFolder, type SessionRecord } from './session.js';
 
-/** The roles whose output the Stop hook commits. */
+/** The roles whose output the factory commits. */
 export const HOOK_COMMITS: readonly RoleName[] = [
   'spec',
   'planner',

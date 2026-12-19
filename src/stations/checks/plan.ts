@@ -133,5 +133,7 @@ export function planStopCheck(at: SessionOutput): CheckResult {
     return { complete: false, missing: files.missing };
   const config = parseConfig(committed(at, '.factory/config') ?? '');
   const answers = committedAnswers(at);
-  return checkPlan({ spec, plan, tasks, sizeLimit: config.size_limit_lines, answers });
+  const result = checkPlan({ spec, plan, tasks, sizeLimit: config.size_limit_lines, answers });
+  // As at Specify: waiting for the Owner is a complete stop.
+  return result.waiting ? { complete: true } : result;
 }

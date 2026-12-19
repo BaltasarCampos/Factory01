@@ -8,6 +8,7 @@ import { sign } from '../../src/approvals/sign.js';
 import { dispatchOnce, type DispatchContext } from '../../src/dispatcher/dispatch.js';
 import { appendEvent } from '../../src/events/append.js';
 import { DEFINE_EVENTS } from '../../src/hooks/events-commit.js';
+import { handOver } from '../../src/dispatcher/launcher/handover.js';
 import { passedRef, sessionRef } from '../../src/hooks/session-commits.js';
 import { passedPath, readSessionRecord, recordEvent } from '../../src/hooks/session.js';
 import { runStop } from '../../src/hooks/stop.js';
@@ -281,6 +282,13 @@ describe('Define output check: questions first (AC-004, AC-056)', { timeout: 60_
   });
 });
 
+/** The launcher's hand-over of the session recorded under `home`. */
+const handed = (home: string, env: NodeJS.ProcessEnv) =>
+  handOver({
+    ...{ record: readSessionRecord(home, SESSION_ID), id: SESSION_ID, home, checked: true },
+    ...{ env: { ...process.env, ...env }, gone: () => Promise.resolve(true) },
+  });
+
 describe("Define's events (T086, 28-5c-3b)", () => {
   it('appends the session log to .factory/define/events.jsonl on claude/define, in the events commit', async () => {
     const r = project();
@@ -299,11 +307,8 @@ describe("Define's events (T086, 28-5c-3b)", () => {
       input_summary: 'one tool call',
     });
     await appendEvent(log, line);
-    const input = { session_id: SESSION_ID, hook_event_name: 'Stop' };
 
-    expect(await stopRow(runStop(input, { cwd: r.path, now: () => new Date(), env }))).toEqual({
-      block: false,
-    });
+    await expect(stopRow(handed(home, env))).resolves.toBeUndefined();
 
     const git = (args: string[]) => r.git(args);
     const passed = git(['rev-parse', passedRef(SESSION_ID)]);
@@ -335,12 +340,13 @@ describe("Define's events (T086, 28-5c-3b)", () => {
         runStop({ ...input, stop_hook_active: again }, { cwd: r.path, now: () => new Date(), env }),
       );
     const passed = () => r.git(['for-each-ref', passedRef(SESSION_ID)]);
+    const hand = () => stopRow(handed(home, env));
     const last = () =>
       JSON.parse(readFileSync(log, 'utf8').trim().split('\n').at(-1) ?? '{}') as {
         kind?: string;
         input_summary?: string;
       };
-    return { stop, passed, last };
+    return { stop, hand, passed, last };
   };
   const WAY = 'below an event log, which only the factory appends to; remove them in a new commit';
 
@@ -375,6 +381,7 @@ describe("Define's events (T086, 28-5c-3b)", () => {
     const t = belowStop((r) => r.commit({ [`${DEFINE_EVENTS}/x`]: 'x\n' }, 'Define: logs'));
     expect((await t.stop()).block).toBe(true);
     expect(await t.stop(true)).toEqual({ block: false });
+    await expect(t.hand()).resolves.toBe(`${DEFINE_EVENTS}/x: ${WAY}`);
     expect(t.passed()).toBe('');
     expect(t.last()).toMatchObject({
       kind: 'alert',
@@ -423,6 +430,7 @@ describe("Define's events (T086, 28-5c-3b)", () => {
       expect(first.block).toBe(true);
       expect(first.reason).toMatch(NOT_FILE);
       expect(await t.stop(true)).toEqual({ block: false });
+      await expect(t.hand()).resolves.toMatch(NOT_FILE);
       expect(t.passed()).toBe('');
       expect(t.last().kind).toBe('alert');
       expect(

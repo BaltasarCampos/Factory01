@@ -12,7 +12,7 @@
 // nothing there, and the head the session's clone claims is never trusted on its own.
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
-import { renameSync, rmSync } from 'node:fs';
+import { renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { probeBwrap, sandboxArgs } from '../ci/sandbox.js';
 import { bound, DeadlinePassed, pastDeadline } from '../cli/deadline.js';
@@ -22,9 +22,9 @@ import { visible } from '../notify/summary.js';
 import { sessionFolder, type SessionRecord } from './session.js';
 import { GIT_OFF } from '../git/off.js';
 
-/** What a station check reads: the session's head, in the factory's own clone. */
+/** What a station check reads: the session's head, in a repository of the factory's. */
 export interface SessionOutput {
-  /** The factory's own clone of the project, the dispatcher's. */
+  /** The factory's own clone for the hand-over; the Stop hook's is one that borrows from it. */
   repo: string;
   /** The session's head, under `refs/factory/sessions/<id>` there. */
   commit: string;
@@ -47,8 +47,8 @@ const OID = /^[0-9a-f]{40}$/;
 /** The ref a session's head is kept under, in the factory's own clone. */
 export const sessionRef = (session: string) => `refs/factory/sessions/${session}`;
 /**
- * The ref of the head whose output check passed, for a session whose start passed: written by the
- * Stop hook only then, and only what the launcher pushes (28-6), which checks it again.
+ * The ref of the head whose output check passed, for a session whose start passed: written only by
+ * the launcher's hand-over, and only what the launcher pushes (28-6), which checks it again.
  */
 export const passedRef = (session: string) => `refs/factory/passed/${session}`;
 
@@ -226,7 +226,7 @@ export function writeRef(
   }
   if (now !== (old === '' ? undefined : old))
     throw new EnvironmentError(
-      `another run of the Stop hook wrote ${ref} at the same time: the factory's own error, which this session cannot fix; check that the pin registers each hook once (git: ${visible(result.err)})`,
+      `another process wrote ${ref} at the same time: the factory's own error, which this session cannot fix; check that only one factory runs this project (git: ${visible(result.err)})`,
     );
   const lock = /\.lock\b/.test(result.err)
     ? '; if no git is running, remove the .lock file git names'
@@ -234,6 +234,22 @@ export function writeRef(
   throw new EnvironmentError(
     `the factory could not write ${ref} in ${repo}, which this session cannot fix (git: ${visible(result.err)})${lock}`,
   );
+}
+
+/**
+ * A bare repository under `dir` that borrows `project`'s objects and has its `origin/main`, the
+ * one ref a station check reads: the Stop hook takes the session's work into it, so that nothing
+ * is written to the factory's clone (Owner decision 2026-12-17, the hand-over).
+ */
+export function borrowingRepo(project: string, dir: string, env: NodeJS.ProcessEnv): string {
+  const objects = resolve(project, ownOk(project, ['rev-parse', '--git-path', 'objects'], env));
+  const repo = join(dir, 'repo.git');
+  ownOk(dir, ['init', '-q', '--bare', '--template=', repo], env);
+  writeFileSync(join(repo, 'objects', 'info', 'alternates'), `${objects}\n`);
+  const main = 'refs/remotes/origin/main';
+  const tip = readRef(project, main, env);
+  if (tip !== undefined) ownOk(repo, ['update-ref', main, tip], env);
+  return repo;
 }
 
 /** Moves a file into `folder`, by rename, or by copy and rename across filesystems. */

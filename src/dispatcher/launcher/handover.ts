@@ -1,6 +1,6 @@
 // The hand-over (T086, Owner decision 2026-12-17): once a session has ended, factory code outside
 // every box takes its work into the factory's own clone, checks it there, makes the events commit
-// and records the passing head, by the Stop hook's own steps. It goes by the launcher's values:
+// and records the passing head, by the Stop hook's check. It goes by the launcher's values:
 // the record it wrote, what its live check saw and the process group it holds, never
 // `session.json`, `passed.json`, the settings or the config folder again.
 import { lstatSync, realpathSync } from 'node:fs';
@@ -41,7 +41,7 @@ export async function handOver(
 ): Promise<string | undefined> {
   // A station with no check yet ends with no passing head.
   if (checkers[record.station] === undefined) return undefined;
-  // The Stop hook's passing head stands for nothing once the session has ended.
+  // A passing head there already stands for nothing: only the check below records one.
   clearPassed(record.project, id, env);
   if (!checked)
     throw new EnvironmentError(
@@ -62,7 +62,7 @@ export async function handOver(
       home,
       id,
       { cwd: record.clone, now: () => new Date(), env },
-      { again: true, passed: () => true, handOver: true },
+      { again: true, handOver: true },
     );
   return withDeadline(limit, check, 'the hand-over');
 }

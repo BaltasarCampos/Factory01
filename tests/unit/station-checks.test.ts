@@ -366,7 +366,7 @@ describe('questions in the Specify and Plan checks (T180, AC-033)', () => {
       files: { 'specs/42-add-login/spec.md': asking(SPEC, '- Q1: Which?') },
     });
     repo.checkout('claude/42-add-login', { create: true });
-    expect(specStopCheck(outputAt(repo))).toMatchObject({ complete: false, waiting: true });
+    expect(specStopCheck(outputAt(repo))).toEqual({ complete: true });
   });
 });
 
