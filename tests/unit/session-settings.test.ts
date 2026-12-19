@@ -199,6 +199,7 @@ describe('the per-session settings (T061, T082)', () => {
       ),
       `${HOME}/.claude/CLAUDE.md`,
       `${HOME}/.claude/CLAUDE.local.md`,
+      `${HOME}/.claude/AGENTS.md`,
       `${HOME}/.claude/rules/**`,
       `${CLONE}/**/node_modules/**`,
     ]);

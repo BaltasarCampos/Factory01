@@ -197,7 +197,7 @@ describe('the generated settings (T082)', () => {
     expect(CLAUDE_CODE_TOOLS).not.toContain('MultiEdit');
     const keep = { ...policy.keepTools, MultiEdit: 'a tool this version does not have' };
     expect(() => renderSettings({ ...policy, keepTools: keep })).toThrow(
-      /MultiEdit is not a tool of Claude Code 2\.1\.348/,
+      /MultiEdit is not on the factory's list of Claude Code 2\.1\.348's tools/,
     );
   });
 

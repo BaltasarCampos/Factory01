@@ -142,6 +142,8 @@ function setup(options: Setup = {}) {
     change: StreamChange | { status: number; stdout: string } = {},
   ) =>
     new LocalLauncher({
+      // The sessions are stand-ins with no work to take in (tests/contract/handover.test.ts).
+      handover: () => Promise.resolve(undefined),
       // The programs Claude Code's sandbox needs, as stand-ins on the session's PATH.
       ...{ home, env: { ...gitEnv, PATH: `${SANDBOX_BIN}:${gitEnv.PATH ?? ''}` } },
       release: () => manifest,

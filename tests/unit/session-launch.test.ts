@@ -74,7 +74,10 @@ import {
   sessionStream,
   type StreamChange,
 } from '../helpers/guardrails.js';
+import { ROLE_VERSION } from '../helpers/session.js';
 import { homeDir, tempDir } from '../helpers/keys.js';
+
+import type { Handover, Taken } from '../../src/dispatcher/launcher/handover.js';
 
 const BRANCH = 'claude/42-add-login';
 /** A request with no failure record to count it in, as only Intake's may be (T061). */
@@ -216,6 +219,8 @@ function setup(
     proc?: string;
     /** Walk to `/` for memory files, as production does, not only up to the test's home. */
     walkToRoot?: boolean;
+    /** The hand-over after a session; default one that refuses nothing; null for the real one. */
+    handover?: Handover | null;
     /** The Owner's home, a folder of the test's own; default a fresh `homeDir()`. */
     home?: string;
   } = {},
@@ -258,6 +263,10 @@ function setup(
     ...(options.install === undefined ? {} : { install: options.install }),
     ...(options.tmpRoot === undefined ? {} : { tmpRoot: options.tmpRoot }),
     ...(options.proc === undefined ? {} : { proc: options.proc }),
+    // The real one needs the real bwrap, as tests/contract/handover.test.ts has it.
+    ...(options.handover === null
+      ? {}
+      : { handover: options.handover ?? (() => Promise.resolve(undefined)) }),
     // Nothing above the test's own home, such as the repository's CLAUDE.md, decides a row.
     ...(options.walkToRoot === true ? {} : { memoryStop: home }),
   });
@@ -284,7 +293,87 @@ const sessionFiles = (home: string, id = FIRST) => {
   return { id, settings: at('settings.json'), mcp: at('mcp.json'), record: at('session.json') };
 };
 
+/** A log line that is an event of the first session, as its hooks write one. */
+const logged = (fields: Record<string, unknown>) =>
+  `${JSON.stringify({
+    ...{ ts: '2026-12-18T00:00:00.000Z', item: 42, station: 2, role: 'spec' },
+    ...{ session: FIRST, role_version: ROLE_VERSION, model: 'sonnet' },
+    ...fields,
+  })}\n`;
+
 describe('LocalLauncher (research R8, R9)', () => {
+  describe('the hand-over after a session (T086, 28-5c-7b-1)', () => {
+    it("is given the launcher's own record and what it saw, and only for a session that ended well", async () => {
+      const taken: Taken[] = [];
+      const handover: Handover = (t) => {
+        taken.push(t);
+        return Promise.resolve(undefined);
+      };
+      const t = setup({ handover });
+      await t.launch(REQUEST);
+      expect(taken).toHaveLength(1);
+      expect(taken[0]).toMatchObject({ id: FIRST, checked: true, record: recordOf(t.home) });
+      await expect(taken[0]?.gone()).resolves.toBe(true);
+      const failed = setup({ handover, run: fakeRunner(1).run });
+      await expect(failed.launch(REQUEST)).rejects.toThrow(SessionFailed);
+      expect(taken).toHaveLength(1);
+    });
+
+    it('sees a process group that still runs', async () => {
+      let gone: boolean | undefined;
+      const running: Runner = (program, args, options) => {
+        // This process leads no group of the session's, but lives, with its own start time.
+        if (args[0] === '-p') options.started?.(process.pid);
+        return fakeRunner().run(program, args, options);
+      };
+      const handover: Handover = async (t) => {
+        gone = await t.gone();
+        return undefined;
+      };
+      await setup({ run: running, handover }).launch(REQUEST);
+      expect(gone).toBe(false);
+    });
+
+    it.each<[string, Handover, string, string | undefined]>([
+      [
+        "the check's finding",
+        () => Promise.resolve(`spec.md holds ${LOGIN}`),
+        'its work was not taken in: spec.md holds [REDACTED]',
+        'spec.md holds [REDACTED]',
+      ],
+      [
+        "the factory's own failure",
+        () => Promise.reject(new Error('ENOSPC')),
+        'its work could not be taken in: ENOSPC',
+        undefined,
+      ],
+    ])('fails the session with %s', async (_name, handover, message, finding) => {
+      const failed = setup({ handover }).launch(REQUEST);
+      await expect(failed).rejects.toThrow(SessionFailed);
+      await expect(failed).rejects.toMatchObject({ urgent: false, message });
+      await expect(failed.catch((err: unknown) => (err as SessionFailed).finding)).resolves.toBe(
+        finding,
+      );
+    });
+
+    it('is the real one unless a test gives another', async () => {
+      // A stand-in bwrap that prints nothing: the clone's HEAD cannot be read.
+      await expect(setup({ handover: null }).launch(REQUEST)).rejects.toThrow(
+        /its work was not taken in: station specify output cannot be read/,
+      );
+    });
+  });
+
+  it("adds the check's finding to the prompt as the factory's line, fenced past its own backticks", async () => {
+    const t = setup();
+    await t.launch({ ...REQUEST, finding: 'spec.md: ``` \u202eunder Risks' });
+    const prompt = t.sessions()[0]?.args.join('\n') ?? '';
+    expect(prompt).toContain(
+      `${REQUEST.prompt}\n\nThe factory did not take in the last session's work`,
+    );
+    expect(prompt).toContain('````text\nspec.md: ``` \\u{202e}under Risks\n````\n');
+  });
+
   it("gives its caller the session's id and the head it checked just before claude spawns, and spawns none when that throws (T061)", async () => {
     const t = setup();
     const heard: { id: string; head: string; ran: number }[] = [];
@@ -1808,7 +1897,7 @@ describe('LocalLauncher (research R8, R9)', () => {
         // A guard's internal error may log no summary: it still blocked the compaction.
         [
           (home: string) => {
-            writeFileSync(events(home), '{"kind":"blocked","tool":"PreCompact"}\n');
+            writeFileSync(events(home), logged({ kind: 'blocked', tool: 'PreCompact' }));
             return Promise.resolve();
           },
           true,
@@ -1817,6 +1906,24 @@ describe('LocalLauncher (research R8, R9)', () => {
         [
           (home: string) => {
             writeFileSync(events(home), '{"kind":"blo');
+            return Promise.resolve();
+          },
+          null,
+        ],
+        // A line naming the hook but no event of the session: not believed, not ruled out.
+        [
+          (home: string) => {
+            writeFileSync(events(home), '{"kind":"blocked","tool":"PreCompact"}\n');
+            return Promise.resolve();
+          },
+          null,
+        ],
+        // A link to a log that would say so is never followed.
+        [
+          (home: string) => {
+            const real = `${events(home)}.real`;
+            writeFileSync(real, logged({ kind: 'blocked', tool: 'PreCompact' }));
+            symlinkSync(real, events(home));
             return Promise.resolve();
           },
           null,
@@ -1932,7 +2039,7 @@ describe('LocalLauncher (research R8, R9)', () => {
           // A guard's internal error may log no summary: the hook ran, and refused.
           'a refusal with no summary',
           (home: string) => {
-            writeFileSync(log(home), '{"kind":"blocked","tool":"SessionStart"}\n');
+            writeFileSync(log(home), logged({ kind: 'blocked', tool: 'SessionStart' }));
             return Promise.resolve();
           },
           (home: string) =>
@@ -1941,7 +2048,7 @@ describe('LocalLauncher (research R8, R9)', () => {
         [
           'a line cut off mid-write',
           (home: string) => {
-            writeFileSync(log(home), '{"kind":"tool_call"}\n{"kind":"blo');
+            writeFileSync(log(home), `${logged({ kind: 'tool_call' })}{"kind":"blo`);
             return Promise.resolve();
           },
           (home: string) =>
@@ -2981,6 +3088,12 @@ describe('LocalLauncher availability: main against the pinned release', () => {
   ] as const)('is unavailable, urgent, with %s on main', async (_name, mainFiles, why) => {
     const result = await setup({ mainFiles }).available();
     expect(result).toMatchObject({ ok: false, urgent: true, reason: why });
+  });
+
+  it("gives main's urgent reason, not the login's, with both wrong", async () => {
+    const t = setup({ mainFiles: { '.claude/agents/define.md': 'x\n' } });
+    rmSync(loginFile(t.home));
+    expect(await t.available()).toMatchObject({ ok: false, urgent: true, reason: /define\.md/ });
   });
 
   it('a symlink in a protected path on main is tampering', async () => {

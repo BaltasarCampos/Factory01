@@ -82,6 +82,9 @@ import { isTestFile } from '../../stations/edges.js';
 import { git } from '../branch.js';
 import { hashOnce } from '../failures.js';
 import { installDependencies, installs, type Installer } from './deps.js';
+import type { SessionRecord } from '../../hooks/session.js';
+import { readEvents } from '../../hooks/session-log.js';
+import { handOver, type Handover } from './handover.js';
 import { claudeLogin, loginRefused, refuseLogin } from './login.js';
 import {
   LaunchRefused,
@@ -168,16 +171,29 @@ export const SILENCE = 12 * 60_000;
 export const UNINSTALLED =
   "The factory could not install this repository's dependencies before the session: run npm ci, or npm install if package-lock.json is out of step with package.json.";
 
+/** `text`, through `visible()`, in a fence of backticks longer than any it holds. */
+function fenced(text: string): string {
+  const shown = visible(text);
+  const fence = '`'.repeat(Math.max(3, ...(shown.match(/`+/g) ?? []).map((r) => r.length + 1)));
+  return `${fence}text\n${shown}\n${fence}`;
+}
+
+/** The prompt's line after a session whose work the check refused: its finding, fenced. */
+const findingLine = (finding: string) =>
+  [
+    "The factory did not take in the last session's work, so none of it is here, because its check found:",
+    fenced(finding),
+    'Do the task so that the check passes.',
+  ].join('\n');
+
 /**
  * The prompt's line for a Builder or Define whose install npm never ran: the first finding,
  * fenced and through visible(), what to change, and no npm ci, which would run the same prepare.
  */
 function refusedLine(why: string): string {
-  const text = visible(why);
-  const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map((r) => r.length + 1)));
   return [
     "The factory did not install this repository's dependencies, and npm never ran, because:",
-    `${fence}text\n${text}\n${fence}`,
+    fenced(why),
     'Change that first: a registry version, with its integrity, for a git, file or link dependency, or remove a committed node_modules or npm-shrinkwrap.json. Do not run npm ci or npm install before then: they would run what the factory refused.',
   ].join('\n');
 }
@@ -715,7 +731,16 @@ function groupRunning(file: string, id: string, scan = new ProcScan()): string |
       `${file} cannot be read: ${visible(why)}; remove it once ps -eo pid,pgid,args shows nothing of session ${visible(id)}`,
     );
   }
-  const pgid = group.pgid as number;
+  return runningGroup(group as unknown as ReturnType<typeof groupRecord>, id, scan);
+}
+
+/** How `group`, session `id`'s, still runs, or undefined when nothing of it does. */
+function runningGroup(
+  group: ReturnType<typeof groupRecord>,
+  id: string,
+  scan: ProcScan,
+): string | undefined {
+  const { pgid } = group;
   if (group.boot !== scan.boot()) return undefined;
   const leader = scan.stat(pgid);
   if (leader !== undefined && leader[19] !== group.start) return undefined;
@@ -1029,33 +1054,19 @@ const mismatch = (problems: readonly string[]) =>
 
 /**
  * A session log's `blocked` events from the hook of `tool`, each by its summary, undefined for
- * one with none, such as a guard's internal error, and the non-empty lines that do not parse; a
- * missing log has none, and one that cannot be read says why.
+ * one with none, such as a guard's internal error, and the lines that are not events of the
+ * session; a missing log has none, and one that cannot be read says why.
  */
-function blocked(log: string, tool: string) {
-  let text = '';
-  let missing = false;
-  try {
-    text = readFileSync(log, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
-      return { error: visible(err instanceof Error ? err.message : String(err)) };
-    missing = true;
+function blocked(home: string, id: string, tool: string) {
+  const read = readEvents(sessionEvents(home, id), id);
+  if ('missing' in read) return { refusals: [], unread: [], missing: true };
+  if ('events' in read) {
+    const refusals = read.events
+      .filter((e) => e.kind === 'blocked' && e.tool === tool)
+      .map((e) => e.input_summary);
+    return { refusals, unread: read.unread, missing: false };
   }
-  const unread: number[] = [];
-  const refusals = text.split('\n').flatMap((line, at) => {
-    if (line.trim() === '') return [];
-    try {
-      const e = JSON.parse(line) as Message;
-      const summary = e.input_summary;
-      if (e.kind !== 'blocked' || e.tool !== tool) return [];
-      return [typeof summary === 'string' ? summary : undefined];
-    } catch {
-      unread.push(at + 1);
-      return [];
-    }
-  });
-  return { refusals, unread, missing };
+  return { error: visible(read.unread) };
 }
 
 /** The lines of a log that do not parse: the first few, then how many more. */
@@ -1074,7 +1085,7 @@ function unparsed(unread: readonly number[]): string {
  * or with a line that does not parse.
  */
 function contextFull(home: string, id: string): boolean | null {
-  const read = blocked(sessionEvents(home, id), 'PreCompact');
+  const read = blocked(home, id, 'PreCompact');
   // A start that passed leaves a log, empty or not: none means the hooks never ran, so unknown.
   if ('error' in read || read.missing) return null;
   if (read.refusals.length > 0) return true;
@@ -1087,7 +1098,7 @@ function contextFull(home: string, id: string): boolean | null {
  */
 function startRefusal(home: string, id: string): string {
   const log = sessionEvents(home, id);
-  const read = blocked(log, 'SessionStart');
+  const read = blocked(home, id, 'SessionStart');
   if ('error' in read) return `its log ${log} cannot be read: ${read.error}`;
   const { refusals, unread } = read;
   // A hook killed mid-write leaves a line that does not parse, which may be its refusal.
@@ -1115,11 +1126,13 @@ function liveCheck(
   passed: () => boolean,
   refusal: () => string,
 ) {
-  let assistant = false;
   const check: Read & {
+    /** Whether an assistant message came with the start's passed record seen. */
+    assistant: boolean;
     failure?: SessionFailed;
     line: (line: string) => string | undefined;
   } = {
+    assistant: false,
     peak: 0,
     longest: 0,
     turns: 0,
@@ -1150,12 +1163,12 @@ function liveCheck(
             check.ids.add(typeof id === 'string' ? id : `line ${String(check.lines)}`);
             check.turns = check.ids.size;
           }
-          if (!assistant && !passed())
+          if (!check.assistant && !passed())
             throw new SessionFailed(
               `its start check did not pass: it has no passed record by its first assistant message; ${refusal()}`,
               true,
             );
-          assistant = true;
+          check.assistant = true;
         } else if (m.type === 'result') {
           check.result = m;
           // Urgent, and checked here, so it holds whatever claude's exit status.
@@ -1388,6 +1401,8 @@ export interface LocalOptions {
    * `defaultLaunchers` is tested to leave it unset.
    */
   memoryStop?: string;
+  /** The hand-over after a session, in place of the real one. */
+  handover?: Handover;
 }
 
 export class LocalLauncher implements LocalSessionLauncher {
@@ -1476,15 +1491,6 @@ export class LocalLauncher implements LocalSessionLauncher {
       const kind = err.kind === undefined ? {} : { kind: err.kind };
       return { ok: false, reason: err.message, urgent: err.urgent, ...kind };
     }
-    // Every session needs it, so it is asked for before any item's branch or manifest.
-    const login = claudeLogin(this.options.home);
-    if (!login.ok)
-      return {
-        ok: false,
-        reason: login.reason,
-        urgent: false,
-        ...(login.kind && { kind: login.kind }),
-      };
     // Once, first: a fetch while it is checked cannot make it name a commit it did not check.
     let head: string;
     try {
@@ -1502,6 +1508,16 @@ export class LocalLauncher implements LocalSessionLauncher {
     if (!guardrails.ok && guardrails.urgent !== true)
       return { ok: false, reason: `main at ${head.slice(0, 12)}: ${guardrails.reason}` };
     if (!guardrails.ok) return guardrails;
+    // Every session needs it, so it is asked for before any item's branch or manifest; after
+    // main's check, whose urgent alert a token's info one must not hide.
+    const login = claudeLogin(this.options.home);
+    if (!login.ok)
+      return {
+        ok: false,
+        reason: login.reason,
+        urgent: false,
+        ...(login.kind && { kind: login.kind }),
+      };
     // Where nothing of the project is read, as the session's check runs: an empty folder under
     // ~/.factory, every folder above it the Owner's own, so no session can write beside it.
     let folder: string;
@@ -1766,12 +1782,13 @@ export class LocalLauncher implements LocalSessionLauncher {
         const proc = () => new ProcScan(this.options.proc);
         // Before the spawn: once claude runs, a failure here would stop it unrecorded.
         const boot = step("reading the kernel's boot id", () => proc().boot());
-        step("writing the session's settings and record", () => {
+        // The launcher's own copy: the hand-over never reads the file back.
+        const record = step("writing the session's settings and record", () => {
           const tests = this.testFiles(cwd);
           this.writeSettings(request, files, { clone: cwd, tmp, tests, folders });
-          const record = {
+          const written: SessionRecord = {
             ...{ role: request.role, item: request.item, station: request.station },
-            ...{ feature: request.feature, files: request.files, clone: cwd, model },
+            ...{ feature: request.feature, files: [...request.files], clone: cwd, model },
             project: realpathSync(request.project),
             role_version: roleVersion(manifest.release, role),
             ...{
@@ -1782,7 +1799,8 @@ export class LocalLauncher implements LocalSessionLauncher {
               tests,
             },
           };
-          writeFileSync(files.record, `${JSON.stringify(record, null, 2)}\n`, WRITE_ONCE);
+          writeFileSync(files.record, `${JSON.stringify(written, null, 2)}\n`, WRITE_ONCE);
+          return written;
         });
         const live = liveCheck(
           files.id,
@@ -1804,6 +1822,8 @@ export class LocalLauncher implements LocalSessionLauncher {
         // The installed factory's caps, never the clone's (T061).
         const { caps } = factoryPolicy().roles[request.role];
         const silence = this.options.silence ?? SILENCE;
+        /** The group as this process holds it, for the hand-over. */
+        let held: ReturnType<typeof groupRecord> | undefined;
         const began = Date.now();
         let heard = began;
         // From the spawn to the return, every failure is a session that ran on the Owner's plan.
@@ -1822,8 +1842,10 @@ export class LocalLauncher implements LocalSessionLauncher {
             );
           }
           try {
-            const prompt =
-              uninstalled === undefined ? request.prompt : `${request.prompt}\n\n${uninstalled}`;
+            const found = request.finding === undefined ? [] : [findingLine(request.finding)];
+            const prompt = [request.prompt, ...(uninstalled ? [uninstalled] : []), ...found].join(
+              '\n\n',
+            );
             const invocation = localInvocation({ ...request, prompt }, files, model, caps.turns);
             result = await this.run('claude', invocation, {
               // The token is claude's alone: no check before the spawn runs with it.
@@ -1837,7 +1859,8 @@ export class LocalLauncher implements LocalSessionLauncher {
               started: (pgid) => {
                 ran.spawned = true;
                 ran.started = true;
-                writeWhole(group, `${JSON.stringify(groupRecord(pgid, boot, proc()))}\n`);
+                held = groupRecord(pgid, boot, proc());
+                writeWhole(group, `${JSON.stringify(held)}\n`);
               },
             });
           } catch (err) {
@@ -1922,10 +1945,12 @@ export class LocalLauncher implements LocalSessionLauncher {
         }
         // A blocked compaction: the item is too big for one session, which no retry changes.
         live.full = contextFull(this.options.home, files.id);
-        if (failure !== undefined && live.full) {
-          failure.message += `; its PreCompact hook blocked a compaction, so its context was full: the item is too big for one session; split it`;
-          failure.contextFull = true;
-        }
+        const noteFull = (failed: SessionFailed) => {
+          if (live.full !== true) return;
+          failed.message += `; its PreCompact hook blocked a compaction, so its context was full: the item is too big for one session; split it`;
+          failed.contextFull = true;
+        };
+        if (failure !== undefined) noteFull(failure);
         // What it reported, kept for every session that spawned, a failed one too.
         try {
           const ended = Date.now();
@@ -1938,6 +1963,31 @@ export class LocalLauncher implements LocalSessionLauncher {
           if (failure === undefined) failure = streamFailed(why);
           else failure.message += `; ${why}`;
         }
+        // Only a session that ended well hands its work over.
+        if (failure === undefined && outcome !== undefined)
+          try {
+            const finding = await (this.options.handover ?? handOver)({
+              ...{ record, id: files.id, home: this.options.home, env: this.options.env },
+              checked: live.assistant,
+              gone: async () => {
+                if (!ran.started) return true;
+                const at = held;
+                return (
+                  at !== undefined &&
+                  (await until(() => runningGroup(at, files.id, proc()) === undefined))
+                );
+              },
+            });
+            if (finding !== undefined) {
+              failure = streamFailed(`its work was not taken in: ${visible(finding)}`);
+              noteFull(failure);
+              failure.finding = visible(finding).replaceAll(login.token, '[REDACTED]');
+            }
+          } catch (err) {
+            const why = err instanceof Error ? err.message : String(err);
+            failure = streamFailed(`its work could not be taken in: ${visible(why)}`);
+            noteFull(failure);
+          }
         // A failure quotes claude's own output, which is never trusted to leave the token out.
         if (failure !== undefined)
           failure.message = failure.message.replaceAll(login.token, '[REDACTED]');

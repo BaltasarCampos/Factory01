@@ -34,6 +34,8 @@ export interface FailureRecord {
   count: number;
   /** The last failure at `head`, session text through `visible()` once. */
   last?: string;
+  /** What the check found in that failed session's work, for the next one's prompt alone. */
+  finding?: string;
   /** How the last attempt that settled ended; none while one runs. */
   outcome?: 'failed' | 'ended';
   /**
@@ -91,7 +93,16 @@ const intakeFile = (file: string) => basename(file).endsWith('-1.json');
 /** Whether `value` is a record for `file`: what is read, and what may be written. */
 function isRecord(value: unknown, file: string): value is FailureRecord {
   const record = (value ?? {}) as Record<string, unknown>;
-  const fields = ['head', 'factory', 'count', 'last', 'session', 'outcome', 'context_full'];
+  const fields = [
+    'head',
+    'factory',
+    'count',
+    'last',
+    'finding',
+    'session',
+    'outcome',
+    'context_full',
+  ];
   return (
     typeof value === 'object' &&
     !Array.isArray(value) &&
@@ -104,6 +115,7 @@ function isRecord(value: unknown, file: string): value is FailureRecord {
     Number.isSafeInteger(record.count) &&
     (record.count as number) >= 0 &&
     (record.last === undefined || typeof record.last === 'string') &&
+    (record.finding === undefined || typeof record.finding === 'string') &&
     (record.outcome === undefined || record.outcome === 'failed' || record.outcome === 'ended') &&
     (record.context_full === undefined ||
       record.context_full === null ||
@@ -235,6 +247,7 @@ export function recordSession(
   // A new attempt has no outcome yet.
   const kept = {
     ...(record === undefined ? {} : lastOf(record)),
+    ...(record?.finding === undefined ? {} : { finding: record.finding }),
     ...(head === undefined ? {} : { head }),
   };
   writeFailureRecord(file, { ...kept, factory, count, session });
@@ -253,7 +266,7 @@ export function recordOutcome(
   at: { repo: string; item: number; station: Station },
   head: string | undefined,
   session: string,
-  outcome: { failure: string; contextFull?: boolean } | 'ended',
+  outcome: { failure: string; contextFull?: boolean; finding?: string } | 'ended',
 ): void {
   const file = failureFile(records.home, at.repo, at.item, at.station);
   const record = readFailureRecord(file);
@@ -277,6 +290,7 @@ export function recordOutcome(
           ...rest,
           outcome: 'failed',
           last: visible(outcome.failure),
+          ...(outcome.finding === undefined ? {} : { finding: outcome.finding }),
           context_full: outcome.contextFull ?? null,
         },
   );
