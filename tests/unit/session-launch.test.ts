@@ -74,6 +74,7 @@ import {
   sessionStream,
   type StreamChange,
 } from '../helpers/guardrails.js';
+import { ROLE_VERSION } from '../helpers/session.js';
 import { homeDir, tempDir } from '../helpers/keys.js';
 
 const BRANCH = 'claude/42-add-login';
@@ -283,6 +284,14 @@ const sessionFiles = (home: string, id = FIRST) => {
   const at = (name: string) => join(dir, name);
   return { id, settings: at('settings.json'), mcp: at('mcp.json'), record: at('session.json') };
 };
+
+/** A log line that is an event of the first session, as its hooks write one. */
+const logged = (fields: Record<string, unknown>) =>
+  `${JSON.stringify({
+    ...{ ts: '2026-12-18T00:00:00.000Z', item: 42, station: 2, role: 'spec' },
+    ...{ session: FIRST, role_version: ROLE_VERSION, model: 'sonnet' },
+    ...fields,
+  })}\n`;
 
 describe('LocalLauncher (research R8, R9)', () => {
   it("adds the check's finding to the prompt as the factory's line, fenced past its own backticks", async () => {
@@ -1818,7 +1827,7 @@ describe('LocalLauncher (research R8, R9)', () => {
         // A guard's internal error may log no summary: it still blocked the compaction.
         [
           (home: string) => {
-            writeFileSync(events(home), '{"kind":"blocked","tool":"PreCompact"}\n');
+            writeFileSync(events(home), logged({ kind: 'blocked', tool: 'PreCompact' }));
             return Promise.resolve();
           },
           true,
@@ -1827,6 +1836,24 @@ describe('LocalLauncher (research R8, R9)', () => {
         [
           (home: string) => {
             writeFileSync(events(home), '{"kind":"blo');
+            return Promise.resolve();
+          },
+          null,
+        ],
+        // A line naming the hook but no event of the session: not believed, not ruled out.
+        [
+          (home: string) => {
+            writeFileSync(events(home), '{"kind":"blocked","tool":"PreCompact"}\n');
+            return Promise.resolve();
+          },
+          null,
+        ],
+        // A link to a log that would say so is never followed.
+        [
+          (home: string) => {
+            const real = `${events(home)}.real`;
+            writeFileSync(real, logged({ kind: 'blocked', tool: 'PreCompact' }));
+            symlinkSync(real, events(home));
             return Promise.resolve();
           },
           null,
@@ -1942,7 +1969,7 @@ describe('LocalLauncher (research R8, R9)', () => {
           // A guard's internal error may log no summary: the hook ran, and refused.
           'a refusal with no summary',
           (home: string) => {
-            writeFileSync(log(home), '{"kind":"blocked","tool":"SessionStart"}\n');
+            writeFileSync(log(home), logged({ kind: 'blocked', tool: 'SessionStart' }));
             return Promise.resolve();
           },
           (home: string) =>
@@ -1951,7 +1978,7 @@ describe('LocalLauncher (research R8, R9)', () => {
         [
           'a line cut off mid-write',
           (home: string) => {
-            writeFileSync(log(home), '{"kind":"tool_call"}\n{"kind":"blo');
+            writeFileSync(log(home), `${logged({ kind: 'tool_call' })}{"kind":"blo`);
             return Promise.resolve();
           },
           (home: string) =>

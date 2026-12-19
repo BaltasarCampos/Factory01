@@ -82,6 +82,7 @@ import { isTestFile } from '../../stations/edges.js';
 import { git } from '../branch.js';
 import { hashOnce } from '../failures.js';
 import { installDependencies, installs, type Installer } from './deps.js';
+import { readEvents } from '../../hooks/session-log.js';
 import { claudeLogin, loginRefused, refuseLogin } from './login.js';
 import {
   LaunchRefused,
@@ -1042,33 +1043,19 @@ const mismatch = (problems: readonly string[]) =>
 
 /**
  * A session log's `blocked` events from the hook of `tool`, each by its summary, undefined for
- * one with none, such as a guard's internal error, and the non-empty lines that do not parse; a
- * missing log has none, and one that cannot be read says why.
+ * one with none, such as a guard's internal error, and the lines that are not events of the
+ * session; a missing log has none, and one that cannot be read says why.
  */
-function blocked(log: string, tool: string) {
-  let text = '';
-  let missing = false;
-  try {
-    text = readFileSync(log, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
-      return { error: visible(err instanceof Error ? err.message : String(err)) };
-    missing = true;
+function blocked(home: string, id: string, tool: string) {
+  const read = readEvents(sessionEvents(home, id), id);
+  if ('missing' in read) return { refusals: [], unread: [], missing: true };
+  if ('events' in read) {
+    const refusals = read.events
+      .filter((e) => e.kind === 'blocked' && e.tool === tool)
+      .map((e) => e.input_summary);
+    return { refusals, unread: read.unread, missing: false };
   }
-  const unread: number[] = [];
-  const refusals = text.split('\n').flatMap((line, at) => {
-    if (line.trim() === '') return [];
-    try {
-      const e = JSON.parse(line) as Message;
-      const summary = e.input_summary;
-      if (e.kind !== 'blocked' || e.tool !== tool) return [];
-      return [typeof summary === 'string' ? summary : undefined];
-    } catch {
-      unread.push(at + 1);
-      return [];
-    }
-  });
-  return { refusals, unread, missing };
+  return { error: visible(read.unread) };
 }
 
 /** The lines of a log that do not parse: the first few, then how many more. */
@@ -1087,7 +1074,7 @@ function unparsed(unread: readonly number[]): string {
  * or with a line that does not parse.
  */
 function contextFull(home: string, id: string): boolean | null {
-  const read = blocked(sessionEvents(home, id), 'PreCompact');
+  const read = blocked(home, id, 'PreCompact');
   // A start that passed leaves a log, empty or not: none means the hooks never ran, so unknown.
   if ('error' in read || read.missing) return null;
   if (read.refusals.length > 0) return true;
@@ -1100,7 +1087,7 @@ function contextFull(home: string, id: string): boolean | null {
  */
 function startRefusal(home: string, id: string): string {
   const log = sessionEvents(home, id);
-  const read = blocked(log, 'SessionStart');
+  const read = blocked(home, id, 'SessionStart');
   if ('error' in read) return `its log ${log} cannot be read: ${read.error}`;
   const { refusals, unread } = read;
   // A hook killed mid-write leaves a line that does not parse, which may be its refusal.

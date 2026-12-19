@@ -7,6 +7,7 @@
 // session's log can pass for a factory line of another session's.
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
 import { validateEvent } from '../events/schema.js';
+import type { Event } from '../model/types.js';
 import { visible } from '../notify/summary.js';
 
 /** Text of at most 300 characters, shown through `visible()`. */
@@ -40,6 +41,32 @@ function readLog(path: string, limit: number): Read {
   } finally {
     closeSync(fd);
   }
+}
+
+/** The most of a log `readEvents` reads: what an event log may hold. */
+const MAX_READ = 48 * 1024 * 1024;
+
+/**
+ * The events of `session`'s log at `path`, read as `sessionLines` reads it, and the numbers of the
+ * lines that are none, the line a read past the limit stops at among them; or that it is missing
+ * or cannot be read.
+ */
+export function readEvents(
+  path: string,
+  session: string,
+): { events: Event[]; unread: number[] } | { missing: true } | { unread: string } {
+  const log = readLog(path, MAX_READ);
+  if (!('text' in log)) return log;
+  const lines = log.text.toString('utf8').split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  const events: Event[] = [];
+  const unread: number[] = [];
+  lines.forEach((line, at) => {
+    if (notEvent(Buffer.from(line), false, session) !== undefined) unread.push(at + 1);
+    else events.push(JSON.parse(line) as Event);
+  });
+  if (log.size > log.text.length) unread.push(lines.length + 1);
+  return { events, unread };
 }
 
 /** Why `line` is not an event of `session`, or undefined when it is one. */
