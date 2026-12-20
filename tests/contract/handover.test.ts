@@ -9,7 +9,7 @@ import { passedRef } from '../../src/hooks/session-commits.js';
 import { runStop } from '../../src/hooks/stop.js';
 import { passedPath, readSessionRecord, sessionFolder } from '../../src/hooks/session.js';
 import { makeRepo, runGit } from '../helpers/git-repo.js';
-import { dispatcherClone, recordSession, SESSION_ID } from '../helpers/session.js';
+import { dispatcherClone, recordSession, SESSION_ID, mountLog } from '../helpers/session.js';
 import { tempDir } from '../helpers/keys.js';
 
 const FEATURE = 'specs/42-add-login';
@@ -31,8 +31,9 @@ function ended(role = 'spec', station = 2, files: Record<string, string> = {}) {
   r.push();
   const head = r.revParse('HEAD');
   const project = dispatcherClone(r);
-  const { home, env, log } = recordSession({ role, station, clone: r.path, head, project });
+  const { home, env } = recordSession({ role, station, clone: r.path, head, project });
   const record = readSessionRecord(home, SESSION_ID);
+  const log = mountLog(home);
   // The Stop hook's first stop, while the session's record and passed record still stand.
   const hook = () => {
     writeFileSync(passedPath(home, SESSION_ID), `${JSON.stringify({ session: SESSION_ID })}\n`);

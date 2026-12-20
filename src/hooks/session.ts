@@ -58,6 +58,17 @@ export const sessionEvents = (home: string, session: string) =>
 export const passedPath = (home: string, session: string) =>
   join(sessionFolder(home, session), 'passed.json');
 
+/**
+ * The folder the box mounts over the session's own (dispatcher/launcher/box.ts). Inside the box
+ * the two paths above are the session's; code outside it reads and writes these.
+ */
+export const boxFolder = (home: string, session: string) =>
+  join(sessionFolder(home, session), 'box');
+export const boxedEvents = (home: string, session: string) =>
+  join(boxFolder(home, session), 'events.jsonl');
+export const boxedPassed = (home: string, session: string) =>
+  join(boxFolder(home, session), 'passed.json');
+
 /** The hook input's `session_id`, when it is a session id and so names no other folder. */
 export function sessionId(session: unknown): string {
   if (typeof session !== 'string' || !UUID.test(session))
@@ -106,8 +117,11 @@ const MAX_PASSED = 4096;
  * can write where it lies, so it is never followed as a link nor waited on as a FIFO, and only a
  * short regular file is read.
  */
-export function hasPassed(home: string, session: string): boolean {
-  const path = passedPath(home, session);
+export function hasPassed(
+  home: string,
+  session: string,
+  path = passedPath(home, session),
+): boolean {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
   let fd: number;
   try {

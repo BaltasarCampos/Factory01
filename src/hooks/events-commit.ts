@@ -20,7 +20,7 @@ import { visible } from '../notify/summary.js';
 import { commitFiles } from './output-commit.js';
 import { own, type SessionOutput } from './session-commits.js';
 import { sessionLines } from './session-log.js';
-import { recordEvent, sessionEvents, sessionFolder, type SessionRecord } from './session.js';
+import { boxedEvents, recordEvent, sessionFolder, type SessionRecord } from './session.js';
 
 /** Define's event log on `claude/define`, which has no feature folder. */
 export const DEFINE_EVENTS = '.factory/define/events.jsonl';
@@ -153,7 +153,7 @@ export function commitEvents(
         ),
       ),
     );
-  const { lines, left } = sessionLines(sessionEvents(home, session), session, budget, note);
+  const { lines, left } = sessionLines(boxedEvents(home, session), session, budget, note);
   if (left !== undefined) {
     const why =
       budget === limits.append

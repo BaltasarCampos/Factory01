@@ -16,7 +16,8 @@ import {
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { CONTAIN, groupRecord, sessionRunning } from '../../src/dispatcher/launcher/local.js';
+import { groupRecord, sessionRunning } from '../../src/dispatcher/launcher/local.js';
+import { testBox } from '../helpers/box.js';
 import { tempDir } from '../helpers/keys.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
@@ -78,7 +79,7 @@ describe("a session's claude in a PID namespace of its own (T061)", { timeout: 6
     const vite = join(ROOT, 'node_modules', 'vite-node', 'vite-node.mjs');
     const helper = join(ROOT, 'tests', 'helpers', 'contained.ts');
     const factory = spawn(process.execPath, [vite, '--root', ROOT, helper], {
-      env: { PATH, SCRIPT, SESSION: id },
+      env: { PATH, SCRIPT, SESSION: id, BOX: JSON.stringify(testBox().args) },
       stdio: ['ignore', 'pipe', 'inherit'],
     });
     cleanup(id, factory);
@@ -107,13 +108,15 @@ describe("a session's claude in a PID namespace of its own (T061)", { timeout: 6
 
   it('gives claude its grace when the factory side is signalled: it traps TERM and finishes', async () => {
     const id = randomUUID();
-    const done = join(realpathSync(tempDir()), 'done');
+    const box = testBox();
+    // In the session's temporary folder, which the host sees.
+    const done = join(box.tmp, 'done');
     // A second after its TERM, as claude stops its commands, it writes a file.
     const script = `trap 'sleep 1; echo > ${done}; exit 0' TERM; sleep 300 & wait`;
     const vite = join(ROOT, 'node_modules', 'vite-node', 'vite-node.mjs');
     const helper = join(ROOT, 'tests', 'helpers', 'contained.ts');
     const factory = spawn(process.execPath, [vite, '--root', ROOT, helper], {
-      env: { PATH, SCRIPT: script, SESSION: id },
+      env: { PATH, SCRIPT: script, SESSION: id, BOX: JSON.stringify(box.args) },
       stdio: ['ignore', 'pipe', 'inherit'],
     });
     cleanup(id, factory);
@@ -136,7 +139,7 @@ describe("a session's claude in a PID namespace of its own (T061)", { timeout: 6
 
   it('leaves nothing when the bwrap it started is SIGKILLed alone, its group untouched', async () => {
     const id = randomUUID();
-    const bwrap = spawn('bwrap', [...CONTAIN, 'sh', '-c', SCRIPT], {
+    const bwrap = spawn('bwrap', [...testBox().args, 'sh', '-c', SCRIPT], {
       env: { PATH, FACTORY_SESSION: id },
       stdio: 'ignore',
       detached: true,

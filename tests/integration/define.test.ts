@@ -24,7 +24,7 @@ import { seedState, type FakeIssue } from '../helpers/fake-gh.js';
 import { makeRepo, mergeIntoMain, type Files, type TestRepo } from '../helpers/git-repo.js';
 import { makeKeys, tempDir, writeKeyFiles, type TestKeys } from '../helpers/keys.js';
 import { testPrompts } from '../helpers/release.js';
-import { recordSession, SESSION_ID } from '../helpers/session.js';
+import { recordSession, SESSION_ID, mountLog } from '../helpers/session.js';
 import { checkSpawns, stopRow } from '../helpers/timed-spawns.js';
 
 // Every program a stop starts carries its deadline (slice 28-5c-2).
@@ -295,11 +295,12 @@ describe("Define's events (T086, 28-5c-3b)", () => {
     ask(r);
     r.push(DEFINE);
     const record = { role: 'define', station: 0, item: 0, feature: '', clone: r.path };
-    const { home, env, log } = recordSession({
+    const { home, env } = recordSession({
       ...record,
       branch: DEFINE,
       head: r.revParse('main'),
     });
+    const log = mountLog(home);
     writeFileSync(passedPath(home, SESSION_ID), `${JSON.stringify({ session: SESSION_ID })}\n`);
     const line = recordEvent(readSessionRecord(home, SESSION_ID), SESSION_ID, {
       kind: 'alert',
@@ -328,11 +329,12 @@ describe("Define's events (T086, 28-5c-3b)", () => {
     work(r);
     r.push(DEFINE);
     const record = { role: 'define', station: 0, item: 0, feature: '', clone: r.path };
-    const { home, env, log } = recordSession({
+    const { home, env } = recordSession({
       ...record,
       branch: DEFINE,
       head: r.revParse('main'),
     });
+    const log = mountLog(home);
     writeFileSync(passedPath(home, SESSION_ID), `${JSON.stringify({ session: SESSION_ID })}\n`);
     const input = { session_id: SESSION_ID, hook_event_name: 'Stop' };
     const stop = (again = false) =>
