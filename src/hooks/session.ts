@@ -6,7 +6,7 @@
 // repository and inbox issue. A missing or malformed record is an error, and the caller blocks.
 // The session's events go to `events.jsonl` beside it, never into the clone; factory code copies
 // them into the feature's log or the factory log afterwards (slice 28-5).
-import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { appendEvent, type EventInput } from '../events/append.js';
 import { sessionFields } from '../events/schema.js';
@@ -132,10 +132,14 @@ export function hasPassed(
   }
   let text: string;
   try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) throw new HookError(`${path} is not a regular file`);
-    if (stat.size > MAX_PASSED) throw new HookError(`${path} is too large to be a passed record`);
-    text = readFileSync(fd, 'utf8');
+    if (!fstatSync(fd).isFile()) throw new HookError(`${path} is not a regular file`);
+    // One byte more than a record holds, whatever the file grows to after the check above.
+    const bytes = Buffer.alloc(MAX_PASSED + 1);
+    let got = 0;
+    for (let n = 1; n > 0 && got < bytes.length; got += n)
+      n = readSync(fd, bytes, got, bytes.length - got, got);
+    if (got > MAX_PASSED) throw new HookError(`${path} is too large to be a passed record`);
+    text = bytes.subarray(0, got).toString('utf8');
   } finally {
     closeSync(fd);
   }

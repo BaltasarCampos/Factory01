@@ -2,7 +2,7 @@
 // it lies, so it is never followed as a link nor waited on as a FIFO, and only a short regular
 // file is read. Only a missing record is "not passed".
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { hasPassed, passedPath } from '../../src/hooks/session.js';
@@ -43,6 +43,21 @@ describe('the passed record (T086, 28-5c-7c-1)', () => {
       writer.kill('SIGKILL');
     });
     expect(() => hasPassed(t.home, ID)).toThrow(/is not a regular file/);
+  });
+
+  it('reads a record of exactly the most a record holds, and refuses one byte more', () => {
+    const t = passed();
+    const pad = (size: number) => RECORD.trimEnd() + ' '.repeat(size - RECORD.trimEnd().length);
+    writeFileSync(t.path, pad(4096));
+    expect(hasPassed(t.home, ID)).toBe(true);
+    writeFileSync(t.path, pad(4097));
+    expect(() => hasPassed(t.home, ID)).toThrow(/too large/);
+  });
+
+  it('refuses a record longer than fstat said, never reading it whole', () => {
+    // A file whose size is 0 until read, as one that grows after the check is.
+    expect(statSync('/proc/self/maps').size).toBe(0);
+    expect(() => hasPassed(tempDir(), ID, '/proc/self/maps')).toThrow(/too large/);
   });
 
   it.each<[string, (path: string) => void, RegExp]>([

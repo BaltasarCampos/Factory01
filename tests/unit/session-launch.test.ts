@@ -1059,10 +1059,17 @@ describe('LocalLauncher (research R8, R9)', () => {
       expect(await answers(...sockets)).toEqual(each(sockets, 'ENOENT'));
     });
 
-    it('shows /run and /mnt empty, and a /dev of its own', async () => {
+    it("shows /run and /mnt empty but for the path to the host's resolver, and a /dev of its own", async () => {
+      // The box binds the resolver's file where it lies in a hidden folder: on a runner whose
+      // /etc/resolv.conf links into /run, that path is all /run shows.
+      const resolver = realpathSync('/etc/resolv.conf');
+      const first = (folder: string) =>
+        resolver.startsWith(`${folder}/`)
+          ? (resolver.slice(folder.length + 1).split('/')[0] ?? '')
+          : '';
       expect(await answers('run', 'mnt', 'dev')).toEqual([
-        '',
-        '',
+        first('/run'),
+        first('/mnt'),
         'fd full null random shm stderr stdin stdout tty urandom zero',
       ]);
     });
