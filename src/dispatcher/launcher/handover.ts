@@ -7,7 +7,7 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { withDeadline } from '../../cli/deadline.js';
 import { EnvironmentError } from '../../cli/env.js';
 import { STOP_DEADLINE } from '../../hooks/session-commits.js';
-import { sessionEvents, type SessionRecord } from '../../hooks/session.js';
+import { boxedEvents, type SessionRecord } from '../../hooks/session.js';
 import { CHECKERS, checkOutput, clearPassed } from '../../hooks/stop.js';
 
 /** A session that ended well, as the launcher holds it. */
@@ -51,7 +51,7 @@ export async function handOver(
   if (!ownFolder(record.clone))
     return `the session's clone ${record.clone} is no longer a real folder at its own path`;
   // The factory appends its alerts there: never through a link.
-  const log = sessionEvents(home, id);
+  const log = boxedEvents(home, id);
   if (lstatSync(log, { throwIfNoEntry: false })?.isFile() === false)
     throw new EnvironmentError(`its log ${log} is not a regular file`);
   // The Stop hook's limit, so that a stalled `gh` or git ends as the factory's own failure.

@@ -70,7 +70,8 @@ export function sessionRun(
 ) {
   const at = (flag: string) => args[args.indexOf(flag) + 1] ?? '';
   const passed = JSON.stringify({ session: at('--session-id') });
-  writeFileSync(join(dirname(at('--settings')), 'passed.json'), passed);
+  // In the box's folder, where the box would put what the hook writes.
+  writeFileSync(join(dirname(at('--settings')), 'box', 'passed.json'), passed);
   for (const text of stdout.split('\n'))
     if (text !== '' && options.line?.(text) !== undefined) return { status: null, stdout, stderr };
   return { status, stdout, stderr };

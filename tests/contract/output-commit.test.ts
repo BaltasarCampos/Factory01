@@ -37,7 +37,7 @@ import { visible } from '../../src/notify/summary.js';
 import { handOver } from '../../src/dispatcher/launcher/handover.js';
 import { makeRepo, runGit } from '../helpers/git-repo.js';
 import { tempDir } from '../helpers/keys.js';
-import { dispatcherClone, recordSession, SESSION_ID } from '../helpers/session.js';
+import { dispatcherClone, recordSession, SESSION_ID, mountLog } from '../helpers/session.js';
 import { checkSpawns, timed } from '../helpers/timed-spawns.js';
 
 // Every program a stop starts carries its deadline (slice 28-5c-2).
@@ -76,7 +76,7 @@ function issued(
   r.push();
   const head = r.revParse('HEAD');
   const project = dispatcherClone(r);
-  const { home, env, log } = recordSession({
+  const { home, env } = recordSession({
     role,
     station,
     clone: r.path,
@@ -84,6 +84,7 @@ function issued(
     project,
     tests,
   });
+  const log = mountLog(home);
   const write = (path: string, text: string) => {
     mkdirSync(dirname(join(r.path, path)), { recursive: true });
     writeFileSync(join(r.path, path), text);

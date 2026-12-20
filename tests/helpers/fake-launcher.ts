@@ -73,7 +73,8 @@ export class FakeLauncher {
       // A row that wrote its own record keeps it.
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     }
-    writeFileSync(join(folder, 'events.jsonl'), '', { flag: 'a' });
+    mkdirSync(join(folder, 'box'), { recursive: true });
+    writeFileSync(join(folder, 'box', 'events.jsonl'), '', { flag: 'a' });
   }
 
   /** Make the launcher report itself unavailable (cloud outage, missing `claude` binary). */

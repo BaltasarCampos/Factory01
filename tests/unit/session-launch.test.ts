@@ -14,23 +14,28 @@ import {
   statSync,
   symlinkSync,
   writeFileSync,
+  closeSync,
+  mkdtempSync,
+  openSync,
+  readlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:net';
+import { describe, expect, it, vi, onTestFinished } from 'vitest';
 import { EnvironmentError, RefusedError } from '../../src/cli/env.js';
 import { passLines } from '../../src/commands/dispatch.js';
 import { alertThrown, runLoop, thrownText } from '../../src/commands/run.js';
 import type { PassResult } from '../../src/dispatcher/dispatch.js';
 import { SERVED_HOOKS } from '../../src/commands/hook.js';
 import { CloudLauncher, cloudInvocation } from '../../src/dispatcher/launcher/cloud.js';
+import { boxArgs } from '../../src/dispatcher/launcher/box.js';
 import * as deps from '../../src/dispatcher/launcher/deps.js';
 import { defaultLaunchers } from '../../src/dispatcher/launcher/select.js';
 import { installArgs, installs, type Installer } from '../../src/dispatcher/launcher/deps.js';
 import {
   guardrailCheck,
-  CONTAIN,
   LocalLauncher,
   ProcScan,
   groupRecord,
@@ -52,6 +57,8 @@ import {
   SessionUnknown,
   type LaunchRequest,
 } from '../../src/dispatcher/launcher/types.js';
+import { testBox } from '../helpers/box.js';
+import { mountLog } from '../helpers/session.js';
 import { roleVersion } from '../../src/events/schema.js';
 import { runPreCompact } from '../../src/hooks/pre-compact.js';
 import { logBlocked, readSessionRecord } from '../../src/hooks/session.js';
@@ -847,12 +854,289 @@ describe('LocalLauncher (research R8, R9)', () => {
     await t.launch(REQUEST);
     const contained = run.mock.calls.filter(([, , options]) => options.contain !== undefined);
     expect(contained.map(([program, args]) => [program, args[0]])).toEqual([['claude', '-p']]);
-    expect(contained[0]?.[2].contain).toEqual(CONTAIN);
-    expect(CONTAIN).toEqual(expect.arrayContaining(['--unshare-pid', '--die-with-parent']));
+    const contain = contained[0]?.[2].contain ?? [];
+    expect(contain).toEqual(expect.arrayContaining(['--unshare-pid', '--die-with-parent']));
+    // Detached, with no --new-session: no controlling terminal, and claude stays in the group.
+    expect(contain).not.toContain('--new-session');
+    expect(contained[0]?.[2].group).toBe(true);
     // T125's kit runs what the launcher runs.
     const clone = work(t.home, '42-add-login');
     const shape = t.launcher.sessionShape({ project: t.repo.path, ...REQUEST }, clone, 'sonnet');
-    expect(shape.contain).toEqual(CONTAIN);
+    expect(shape.contain.slice(-6)).toEqual(contain.slice(-6));
+  });
+
+  describe("the session's box (T086, 28-5c-7c-1)", () => {
+    /** Runs in the box: each operation's answer, or the error's code. */
+    const PROBE = `
+      const fs = require('fs'), net = require('net'), tty = require('tty');
+      const run = {
+        read: (p) => fs.readFileSync(p, 'utf8'),
+        list: (p) => fs.readdirSync(p).sort().join(' '),
+        append: (p) => (fs.appendFileSync(p, 'planted'), 'written'),
+        create: (p) => (fs.writeFileSync(p, 'x', { flag: 'wx' }), fs.unlinkSync(p), 'written'),
+        leave: (p) => (fs.writeFileSync(p, 'x', { flag: 'wx' }), 'written'),
+        // Opened for writing and nothing written, so a box that lets it through harms nothing.
+        openw: (p) => (fs.closeSync(fs.openSync(p, 'r+')), 'writable'),
+        tty: () => (fs.closeSync(fs.openSync('/dev/tty', 'r+')), 'opened'),
+        isatty: () => [0, 1, 2].map((fd) => tty.isatty(fd)).join(),
+        stdin: () => fs.readlinkSync('/proc/self/fd/0'),
+        connect: (p) => new Promise((done) => {
+          const socket = net.connect(p, () => { socket.destroy(); done('connected'); });
+          socket.on('error', (error) => done(error.code));
+        }),
+      };
+      (async () => {
+        const answers = {};
+        for (const [name, [op, path]] of Object.entries(JSON.parse(process.argv[1])))
+          try { answers[name] = await run[op](path); } catch (error) { answers[name] = error.code; }
+        process.stdout.write(JSON.stringify(answers));
+      })();
+    `;
+    const KEYS = [
+      '.factory/keys/approve_ed25519',
+      '.factory/tokens/owner/project',
+      '.factory/claude-token',
+      '.ssh/id_ed25519',
+      '.gnupg/private-keys-v1.d/a.key',
+      '.config/gh/hosts.yml',
+      '.git-credentials',
+      '.netrc',
+      '.npmrc',
+      '.gitconfig',
+      '.claude/.credentials.json',
+      '.claude.json',
+    ];
+    const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
+    const OTHER = '0b6c7f3e-2a4d-4c1e-9f00-999999999999';
+    const LAUNCHERS = ['group.json', 'ended', 'not-spawned', 'result.json'];
+
+    /** One launch of a Security session, its box probed while its folders stand. */
+    async function probe() {
+      let venv = '';
+      const answers: Record<string, string> = {};
+      const host: Record<string, unknown> = {};
+      const run: Runner = async (program, args, options) => {
+        if (args[0] !== '-p') return fakeRunner().run(program, args, options);
+        const folder = dirname(args[args.indexOf('--settings') + 1] ?? '');
+        const home = realpathSync(t.home);
+        const plant = (path: string, text = 'marker\n') => {
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, text, { flag: 'a' });
+          return path;
+        };
+        for (const key of KEYS)
+          if (!existsSync(join(home, key))) plant(join(home, key), '# marker\n');
+        const clone = options.cwd;
+        const tmp = options.env.TMPDIR ?? '';
+        const project = realpathSync(t.repo.path);
+        const listen = async (dir: string) => {
+          // Bound by a short name through the folder's descriptor: a socket's path is bounded.
+          const fd = openSync(dir, 'r');
+          const server = createServer();
+          await new Promise<void>((done) => server.listen(`/proc/self/fd/${String(fd)}/s`, done));
+          onTestFinished(() => {
+            server.close();
+            closeSync(fd);
+          });
+          return join(dir, 's');
+        };
+        const shared = mkdtempSync('/var/tmp/factory-box-');
+        onTestFinished(() => {
+          rmSync(shared, { recursive: true, force: true });
+        });
+        const ops: Record<string, [string, string?]> = {
+          ...Object.fromEntries(KEYS.map((key) => [key, ['read', join(home, key)]])),
+          otherSession: ['read', plant(join(home, '.factory/sessions', OTHER, 'session.json'))],
+          otherClone: ['read', plant(join(home, 'factory-work/owner/project/other/file'))],
+          claudeJson: ['append', join(home, '.claude.json')],
+          claudeFolder: ['append', join(home, '.claude', '.credentials.json')],
+          cloneRead: ['read', join(project, '.git', 'HEAD')],
+          cloneFile: ['create', join(project, 'planted')],
+          cloneRef: ['create', join(project, '.git', 'refs', 'heads', 'planted')],
+          cloneConfig: ['openw', join(project, '.git', 'config')],
+          ...Object.fromEntries(
+            ['session.json', 'settings.json', 'mcp.json'].map((name) => [
+              name,
+              ['append', join(folder, name)],
+            ]),
+          ),
+          ...Object.fromEntries(LAUNCHERS.map((name) => [name, ['leave', join(folder, name)]])),
+          homeSocket: ['connect', await listen(home)],
+          tmpSocket: ['connect', await listen(realpathSync(tempDir()))],
+          varTmpSocket: ['connect', await listen(shared)],
+          run: ['list', '/run'],
+          mnt: ['list', '/mnt'],
+          dev: ['list', '/dev'],
+          etc: ['create', '/etc/factory-box-probe'],
+          installSrc: ['create', join(ROOT, 'src', '.box-probe')],
+          installFactory: ['create', join(ROOT, 'factory', '.box-probe')],
+          installModules: ['create', join(ROOT, 'node_modules', '.box-probe')],
+          installPackage: ['openw', join(ROOT, 'package.json')],
+          node: ['create', join(dirname(dirname(process.execPath)), '.box-probe')],
+          semgrep: ['create', join(venv, '.box-probe')],
+          launcher: ['read', `/proc/${String(process.pid)}/environ`],
+          tty: ['tty'],
+          isatty: ['isatty'],
+          stdin: ['stdin'],
+          clone: ['create', join(clone, 'work')],
+          tmp: ['create', join(tmp, 'work')],
+          config: ['create', join(folder, 'config', 'state')],
+          log: ['append', join(folder, 'events.jsonl')],
+          dns: ['read', '/etc/resolv.conf'],
+        };
+        const boxed = await runProcess(process.execPath, ['-e', PROBE, JSON.stringify(ops)], {
+          // The real bwrap: the session's PATH here starts with the launch tests' stand-in.
+          ...{ cwd: clone, env: { ...options.env, PATH: '/usr/bin:/bin' }, group: true },
+          contain: options.contain ?? [],
+        });
+
+        Object.assign(answers, JSON.parse(boxed.stdout) as Record<string, string>);
+        host.claudeJson = readFileSync(join(home, '.claude.json'), 'utf8');
+        host.credentials = readFileSync(join(home, '.claude/.credentials.json'), 'utf8');
+        host.launchers = LAUNCHERS.filter((name) => existsSync(join(folder, name)));
+        const log = join(folder, 'box', 'events.jsonl');
+        host.log = existsSync(log) ? readFileSync(log, 'utf8') : '';
+        return fakeRunner().run(program, args, options);
+      };
+      const t = setup({
+        run,
+        path: (home) => {
+          const links = join(realpathSync(home), '.local', 'bin');
+          venv = join(realpathSync(home), '.local', 'share', 'pipx', 'venvs', 'semgrep');
+          mkdirSync(join(venv, 'bin'), { recursive: true });
+          mkdirSync(links, { recursive: true });
+          writeFileSync(join(venv, 'pyvenv.cfg'), 'home = /usr/bin\n');
+          writeFileSync(join(venv, 'bin', 'semgrep'), '#!/bin/sh\n', { mode: 0o755 });
+          symlinkSync(join(venv, 'bin', 'semgrep'), join(links, 'semgrep'));
+          return `${links}:${standIns('gitleaks')}:${launchFolder()}`;
+        },
+      });
+      // Kept, not thrown: a box that lets the session write the launcher's files fails the launch.
+      host.failed = await t.launch({ ...REQUEST, role: 'security', station: 5 }).then(
+        () => undefined,
+        (err: unknown) => String(err),
+      );
+      return { answers, host };
+    }
+    let probed: ReturnType<typeof probe> | undefined;
+    const box = () => (probed ??= probe());
+    const answers = async (...names: string[]) => {
+      const all = (await box()).answers;
+      return names.map((name) => all[name]);
+    };
+    const each = (names: string[], answer: string) => names.map(() => answer);
+
+    it.each(KEYS)('hides %s', async (key) => {
+      expect(await answers(key)).toEqual(['ENOENT']);
+    });
+
+    it("hides every other session's folder and clone", async () => {
+      expect(await answers('otherSession', 'otherClone')).toEqual(['ENOENT', 'ENOENT']);
+    });
+
+    it("leaves the Owner's Claude files unchanged by a write to them", async () => {
+      const { host } = await box();
+      expect([host.claudeJson, host.credentials]).toEqual(['# marker\n', '# marker\n']);
+    });
+
+    it("shows the factory's own clone, read-only", async () => {
+      expect((await answers('cloneRead'))[0]).toMatch(/^ref: /);
+      const writes = ['cloneFile', 'cloneRef', 'cloneConfig'];
+      expect(await answers(...writes)).toEqual(each(writes, 'EROFS'));
+    });
+
+    it("lets the session write none of the launcher's files, existing or not", async () => {
+      const read = ['session.json', 'settings.json', 'mcp.json'];
+      expect(await answers(...read)).toEqual(each(read, 'EROFS'));
+      // Written in the box, they land in box/, never where the factory reads them.
+      const { host } = await box();
+      expect(host.launchers).toEqual([]);
+      expect(host.failed).toBeUndefined();
+    });
+
+    it('reaches no unix socket under home, /tmp or /var/tmp', async () => {
+      const sockets = ['homeSocket', 'tmpSocket', 'varTmpSocket'];
+      expect(await answers(...sockets)).toEqual(each(sockets, 'ENOENT'));
+    });
+
+    it("shows /run and /mnt empty but for the path to the host's resolver, and a /dev of its own", async () => {
+      // The box binds the resolver's file where it lies in a hidden folder: on a runner whose
+      // /etc/resolv.conf links into /run, that path is all /run shows.
+      const resolver = realpathSync('/etc/resolv.conf');
+      const first = (folder: string) =>
+        resolver.startsWith(`${folder}/`)
+          ? (resolver.slice(folder.length + 1).split('/')[0] ?? '')
+          : '';
+      expect(await answers('run', 'mnt', 'dev')).toEqual([
+        first('/run'),
+        first('/mnt'),
+        'fd full null random shm stderr stdin stdout tty urandom zero',
+      ]);
+    });
+
+    it('has a read-only root', async () => {
+      expect(await answers('etc')).toEqual(['EROFS']);
+    });
+
+    it.each([
+      ...['installSrc', 'installFactory', 'installModules', 'installPackage', 'node', 'semgrep'],
+    ])('cannot write what runs outside it: %s', async (name) => {
+      expect(await answers(name)).toEqual(['EROFS']);
+    });
+
+    // A guard against regression: the PID namespace of its own already held this.
+    it("sees no process outside it, so no other's environment", async () => {
+      expect(await answers('launcher')).toEqual(['ENOENT']);
+    });
+
+    it('has no controlling terminal, and no terminal on fds 0 to 2', async () => {
+      expect(await answers('tty', 'isatty', 'stdin')).toEqual([
+        'ENXIO',
+        'false,false,false',
+        '/dev/null',
+      ]);
+    });
+
+    it("writes the session's clone, temporary folder, config folder and log", async () => {
+      const writes = ['clone', 'tmp', 'config', 'log'];
+      expect(await answers(...writes)).toEqual(each(writes, 'written'));
+      expect((await box()).host.log).toBe('planted');
+      expect((await answers('dns'))[0]).not.toMatch(/^E[A-Z]+$/);
+    });
+
+    it('spawns claude detached, in a session of its own, with stdin ignored', async () => {
+      const seen: string[] = [];
+      await runProcess('sleep', ['1'], {
+        ...{ cwd: '/', env: process.env, group: true },
+        started: (pid) => {
+          const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
+          const session = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[3] ?? '';
+          seen.push(String(session === String(pid)), readlinkSync(`/proc/${String(pid)}/fd/0`));
+        },
+      });
+      expect(seen).toEqual(['true', '/dev/null']);
+    });
+
+    it('binds the resolver where it links into a hidden folder', () => {
+      const t = testBox();
+      const resolver = join(t.tmp, 'stub-resolv.conf');
+      writeFileSync(resolver, 'nameserver 127.0.0.53\n');
+      const link = join(t.home, 'resolv.conf');
+      symlinkSync(resolver, link);
+      const args = boxArgs({ ...t, resolv: link });
+      expect(args.join(' ')).toContain(`--ro-bind ${resolver} ${resolver}`);
+    });
+
+    it.each(['.ssh', '.config', '.factory/tokens'])(
+      "refuses to show %s, as a program's folder",
+      (folder) => {
+        const t = testBox();
+        const tool = join(t.home, folder);
+        mkdirSync(tool, { recursive: true });
+        const denied = ['~/.ssh/**', '~/.config/gh/**'];
+        expect(() => boxArgs({ ...t, denied, tools: [tool] })).toThrow(/holds or is a folder/);
+      },
+    );
   });
 
   it("refuses a launch, counting nothing, when Claude Code's sandbox cannot start inside the factory's bubblewrap (T061)", async () => {
@@ -874,9 +1158,9 @@ describe('LocalLauncher (research R8, R9)', () => {
     await expect(refused).rejects.toThrow(
       "no local session started: claude runs in a bubblewrap of the factory's, with Claude Code's own sandbox nested inside it, and that failed: bwrap: no nesting",
     );
-    // The probe's own argv, exactly as it ran.
+    // The probe's own argv: the box, then Claude Code's sandbox inside it.
     await expect(refused).rejects.toThrow(
-      `; check that bwrap ${[...CONTAIN, 'bwrap', '--new-session', '--die-with-parent', '--unshare-net', '--unshare-pid', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', 'true'].join(' ')} runs on this machine`,
+      /; check that bwrap --ro-bind \/ \/ .* -- bwrap --new-session --die-with-parent --unshare-net --unshare-pid --ro-bind \/ \/ --dev \/dev --proc \/proc true runs on this machine/,
     );
     expect(t.sessions()).toEqual([]);
     expect(heard).toEqual([]);
@@ -1871,12 +2155,16 @@ describe('LocalLauncher (research R8, R9)', () => {
       });
     });
 
-    const events = (home: string) => join(home, '.factory', 'sessions', FIRST, 'events.jsonl');
-    const compacting = (home: string) =>
-      runPreCompact(
+    const events = (home: string) =>
+      join(home, '.factory', 'sessions', FIRST, 'box', 'events.jsonl');
+    const compacting = (home: string) => {
+      // The hook writes in the box; the launcher reads box/.
+      mountLog(home, FIRST);
+      return runPreCompact(
         { session_id: FIRST },
         { cwd: home, now: () => new Date(), env: { HOME: home } },
       );
+    };
 
     it('a session that ends well with a blocked compaction records it and throws nothing', async () => {
       let home = '';
@@ -2040,12 +2328,21 @@ describe('LocalLauncher (research R8, R9)', () => {
     it("names a failed start's refusal from the session's own log, or that it logged none", async () => {
       // Written by the hook's own writer, so a change in what the hook logs fails this test.
       const refusal = { tool: 'SessionStart', input_summary: 'cwd: not\u202ethere' };
-      const log = (home: string) => join(home, '.factory', 'sessions', FIRST, 'events.jsonl');
+      const log = (home: string) =>
+        join(home, '.factory', 'sessions', FIRST, 'box', 'events.jsonl');
       const cases = [
         [
           'a refusal',
-          (home: string) =>
-            logBlocked(readSessionRecord(home, FIRST), home, FIRST, refusal, () => new Date()),
+          (home: string) => {
+            mountLog(home, FIRST);
+            return logBlocked(
+              readSessionRecord(home, FIRST),
+              home,
+              FIRST,
+              refusal,
+              () => new Date(),
+            );
+          },
           (home: string) =>
             `the session-start hook refused it: cwd: not\\u{202e}there; fix that before this item's next session (its log is ${log(home)})`,
         ],
@@ -2180,7 +2477,7 @@ describe('LocalLauncher (research R8, R9)', () => {
       const unreadable: Runner = (program, args, options) => {
         if (args[0] !== '-p') return fakeRunner().run(program, args, options);
         const folder = dirname(args[args.indexOf('--settings') + 1] ?? '');
-        mkdirSync(join(folder, 'passed.json'));
+        mkdirSync(join(folder, 'box', 'passed.json'));
         const stop = echo(args)
           .split('\n')
           .some((text) => text !== '' && options.line?.(text) !== undefined);
@@ -2189,7 +2486,9 @@ describe('LocalLauncher (research R8, R9)', () => {
       const refused = setup({ run: unreadable }).launch(REQUEST);
       await expect(refused).rejects.toThrow(SessionFailed);
       await expect(refused).rejects.toMatchObject({ urgent: true });
-      await expect(refused).rejects.toThrow(/its passed record could not be read: .*EISDIR/);
+      await expect(refused).rejects.toThrow(
+        /its passed record could not be read: .*passed\.json is not a regular file/,
+      );
     });
 
     it('reads the init message after a hook system line that comes before it', async () => {
@@ -2305,7 +2604,7 @@ describe('LocalLauncher (research R8, R9)', () => {
           if (args[0] !== '-p') return base.run(program, args, options);
           const dir = join(home, '.factory', 'sessions', FIRST);
           const passed = JSON.stringify({ session: FIRST });
-          if (at.passed) writeFileSync(join(dir, 'passed.json'), passed);
+          if (at.passed) writeFileSync(join(dir, 'box', 'passed.json'), passed);
           const text = typeof stream === 'string' ? stream : sessionStream(args, stream);
           writeFileSync(join(dir, 'stream.jsonl'), text);
           // The child is started first, so its pid is on record before any line is read.

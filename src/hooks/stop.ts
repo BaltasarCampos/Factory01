@@ -45,6 +45,7 @@ import {
   logBlocked,
   readSessionRecord,
   recordEvent,
+  boxedEvents,
   sessionEvents,
   sessionFolder,
   sessionId,
@@ -191,6 +192,8 @@ export async function checkOutput(
   { again, handOver }: Judged,
 ): Promise<string | undefined> {
   const env = { ...process.env, ...ctx.env };
+  // The hand-over runs outside the box, the Stop hook inside it.
+  const log = (handOver === true ? boxedEvents : sessionEvents)(home, session);
   const checker = table[record.station];
   const name = STATIONS[record.station];
   if (checker === undefined)
@@ -233,7 +236,7 @@ export async function checkOutput(
           tool: 'Stop',
           input_summary: summary,
         });
-        await appendEvent(sessionEvents(home, session), event, ctx.now);
+        await appendEvent(log, event, ctx.now);
       }
     }
     // A path below an event log makes it a folder, which no events commit can append to.
@@ -280,7 +283,7 @@ async function recordPassed(
   writeRef(output.repo, passedRef(session), '', made.commit, env);
   if (made.full !== undefined) {
     const fields = { kind: 'alert' as const, tool: 'Stop', input_summary: made.full };
-    await appendEvent(sessionEvents(home, session), recordEvent(record, session, fields), ctx.now);
+    await appendEvent(boxedEvents(home, session), recordEvent(record, session, fields), ctx.now);
   }
   return undefined;
 }

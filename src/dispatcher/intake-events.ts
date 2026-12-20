@@ -23,7 +23,7 @@ import { dirname, join } from 'node:path';
 import { EnvironmentError } from '../cli/env.js';
 import { makeEvent } from '../events/append.js';
 import { MAX_APPEND, MAX_LOG } from '../hooks/events-commit.js';
-import { readSessionRecord, recordEvent, sessionEvents } from '../hooks/session.js';
+import { readSessionRecord, recordEvent, boxedEvents } from '../hooks/session.js';
 import { brief, sessionLines } from '../hooks/session-log.js';
 import { visible } from '../notify/summary.js';
 import { validateEvent } from '../events/schema.js';
@@ -139,7 +139,7 @@ export function appendIntakeSession(
         ),
       ),
     );
-  const { lines, left } = sessionLines(sessionEvents(home, session), session, MAX_APPEND, note);
+  const { lines, left } = sessionLines(boxedEvents(home, session), session, MAX_APPEND, note);
   if (left !== undefined)
     lines.push(
       note(

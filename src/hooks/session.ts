@@ -6,7 +6,7 @@
 // repository and inbox issue. A missing or malformed record is an error, and the caller blocks.
 // The session's events go to `events.jsonl` beside it, never into the clone; factory code copies
 // them into the feature's log or the factory log afterwards (slice 28-5).
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { appendEvent, type EventInput } from '../events/append.js';
 import { sessionFields } from '../events/schema.js';
@@ -58,6 +58,17 @@ export const sessionEvents = (home: string, session: string) =>
 export const passedPath = (home: string, session: string) =>
   join(sessionFolder(home, session), 'passed.json');
 
+/**
+ * The folder the box mounts over the session's own (dispatcher/launcher/box.ts). Inside the box
+ * the two paths above are the session's; code outside it reads and writes these.
+ */
+export const boxFolder = (home: string, session: string) =>
+  join(sessionFolder(home, session), 'box');
+export const boxedEvents = (home: string, session: string) =>
+  join(boxFolder(home, session), 'events.jsonl');
+export const boxedPassed = (home: string, session: string) =>
+  join(boxFolder(home, session), 'passed.json');
+
 /** The hook input's `session_id`, when it is a session id and so names no other folder. */
 export function sessionId(session: unknown): string {
   if (typeof session !== 'string' || !UUID.test(session))
@@ -97,17 +108,40 @@ export function readSessionRecord(home: string, given: unknown): SessionRecord {
   return r as unknown as SessionRecord;
 }
 
+/** The most a passed record holds: it is one short line. */
+const MAX_PASSED = 4096;
+
 /**
  * Whether the session-start hook passed this session: its passed record names it. Only a missing
- * record is "not passed"; any other read error is thrown, never read as either answer.
+ * record is "not passed"; any other read error is thrown, never read as either answer. The session
+ * can write where it lies, so it is never followed as a link nor waited on as a FIFO, and only a
+ * short regular file is read.
  */
-export function hasPassed(home: string, session: string): boolean {
-  let text: string;
+export function hasPassed(
+  home: string,
+  session: string,
+  path = passedPath(home, session),
+): boolean {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
+  let fd: number;
   try {
-    text = readFileSync(passedPath(home, session), 'utf8');
+    fd = openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
+  }
+  let text: string;
+  try {
+    if (!fstatSync(fd).isFile()) throw new HookError(`${path} is not a regular file`);
+    // One byte more than a record holds, whatever the file grows to after the check above.
+    const bytes = Buffer.alloc(MAX_PASSED + 1);
+    let got = 0;
+    for (let n = 1; n > 0 && got < bytes.length; got += n)
+      n = readSync(fd, bytes, got, bytes.length - got, got);
+    if (got > MAX_PASSED) throw new HookError(`${path} is too large to be a passed record`);
+    text = bytes.subarray(0, got).toString('utf8');
+  } finally {
+    closeSync(fd);
   }
   try {
     return (JSON.parse(text) as { session?: unknown } | null)?.session === session;

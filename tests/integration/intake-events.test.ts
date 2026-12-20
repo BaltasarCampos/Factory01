@@ -25,7 +25,12 @@ import {
 import { makeEvent } from '../../src/events/append.js';
 import { failureFile, writeFailureRecord } from '../../src/dispatcher/failures.js';
 import { MAX_LOG } from '../../src/hooks/events-commit.js';
-import { readSessionRecord, recordEvent, sessionEvents } from '../../src/hooks/session.js';
+import {
+  readSessionRecord,
+  recordEvent,
+  boxedEvents,
+  sessionFolder,
+} from '../../src/hooks/session.js';
 import { recordSession, SESSION_ID } from '../helpers/session.js';
 
 const REPO = 'owner/project';
@@ -33,7 +38,10 @@ const now = () => new Date('2026-11-19T12:00:00Z');
 
 /** An ended Intake session of #42 and its log, `log` written as is. */
 function intake(log?: string) {
-  const { home, log: path } = recordSession({ role: 'intake', station: 1, clone: '/tmp/x' });
+  const { home } = recordSession({ role: 'intake', station: 1, clone: '/tmp/x' });
+  // Intake's file is written outside the box, from the log the box's folder holds.
+  const path = boxedEvents(home, SESSION_ID);
+  mkdirSync(dirname(path), { recursive: true });
   if (log !== undefined) writeFileSync(path, log);
   const file = intakeEventsFile(home, REPO, 42);
   const line = (fields: Record<string, unknown> = {}, session = SESSION_ID) =>
@@ -82,10 +90,10 @@ describe("Intake's per-item file (T086, 28-5c-4c)", () => {
     t.append();
     t.append();
     const later = randomUUID();
-    mkdirSync(dirname(sessionEvents(t.home, later)), { recursive: true });
-    const record = readFileSync(join(dirname(t.path), 'session.json'));
-    writeFileSync(join(dirname(sessionEvents(t.home, later)), 'session.json'), record);
-    writeFileSync(sessionEvents(t.home, later), `${t.line({}, later)}\n`);
+    mkdirSync(dirname(boxedEvents(t.home, later)), { recursive: true });
+    const record = readFileSync(join(sessionFolder(t.home, SESSION_ID), 'session.json'));
+    writeFileSync(join(sessionFolder(t.home, later), 'session.json'), record);
+    writeFileSync(boxedEvents(t.home, later), `${t.line({}, later)}\n`);
     t.append(later);
     expect(t.lines().map((e) => e.session)).toEqual([SESSION_ID, later, later]);
     expect(intakeSessions(t.file)).toEqual(new Set([SESSION_ID, later]));
@@ -184,13 +192,14 @@ describe("Intake's per-item file (T086, 28-5c-4c)", () => {
 
     // A later session adds nothing, not even its marker.
     const later = randomUUID();
-    const folder = dirname(sessionEvents(t.home, later));
+    const folder = sessionFolder(t.home, later);
     mkdirSync(folder, { recursive: true });
     writeFileSync(
       join(folder, 'session.json'),
-      readFileSync(join(dirname(t.path), 'session.json')),
+      readFileSync(join(sessionFolder(t.home, SESSION_ID), 'session.json')),
     );
-    writeFileSync(sessionEvents(t.home, later), `${t.line({}, later)}\n`);
+    mkdirSync(dirname(boxedEvents(t.home, later)), { recursive: true });
+    writeFileSync(boxedEvents(t.home, later), `${t.line({}, later)}\n`);
     t.append(later);
     expect(statSync(t.file).size).toBe(size);
     expect(intakeSessions(t.file)).toEqual(new Set([SESSION_ID]));

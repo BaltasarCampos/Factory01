@@ -1,7 +1,7 @@
 // A session's record under a fresh home, as the launcher writes it before launch (slice 28-4), for
 // tests of the hooks that take the session's facts from it (src/hooks/session.ts).
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tempDir } from './keys.js';
 
@@ -40,4 +40,17 @@ export function dispatcherClone(repo: { origin: string }): string {
   const project = join(realpathSync(tempDir()), 'project');
   execFileSync('git', ['clone', '-q', '--no-hardlinks', repo.origin, project], { stdio: 'pipe' });
   return project;
+}
+
+/**
+ * The box's mount, as a test without the box needs it: the session's log under both its names, the
+ * one its hooks write and the one code outside the box reads, which this returns.
+ */
+export function mountLog(home: string, id = SESSION_ID): string {
+  const folder = join(home, '.factory', 'sessions', id);
+  const [log, boxed] = [join(folder, 'events.jsonl'), join(folder, 'box', 'events.jsonl')];
+  mkdirSync(join(folder, 'box'), { recursive: true });
+  writeFileSync(log, '', { flag: 'a' });
+  if (!existsSync(boxed)) linkSync(log, boxed);
+  return boxed;
 }

@@ -57,13 +57,13 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EnvironmentError, RefusedError } from '../../cli/env.js';
 import { SERVED_HOOKS } from '../../commands/hook.js';
 import { WRAPPERS } from '../../guard/command-guard.js';
 import { isFable, roleVersion } from '../../events/schema.js';
-import { hasPassed, sessionEvents } from '../../hooks/session.js';
+import { boxedEvents, boxedPassed, hasPassed } from '../../hooks/session.js';
 import { mergeBase, safeDiff, safeGit } from '../../git/diff.js';
 import { loadPolicy } from '../../guard/policy.js';
 import { buildManifest, coversHashed } from '../../install/manifest.js';
@@ -85,6 +85,7 @@ import { installDependencies, installs, type Installer } from './deps.js';
 import type { SessionRecord } from '../../hooks/session.js';
 import { readEvents } from '../../hooks/session-log.js';
 import { handOver, type Handover } from './handover.js';
+import { boxArgs } from './box.js';
 import { claudeLogin, loginRefused, refuseLogin } from './login.js';
 import {
   LaunchRefused,
@@ -116,7 +117,7 @@ export type Runner = (
     chunk?: () => void;
     /** The program's pid once it has started: for a grouped run, its process group's id. */
     started?: (pid: number) => void;
-    /** Bubblewrap's arguments to run the program inside, as a session's claude runs (`CONTAIN`). */
+    /** Bubblewrap's arguments to run the program inside, as a session's claude runs (box.ts). */
     contain?: readonly string[];
   },
 ) => Promise<{
@@ -136,24 +137,13 @@ export type Runner = (
  */
 const DRAIN = { timed: 200, untimed: 2000 };
 
-/**
- * The bubblewrap a session's claude runs in (T061, T125's findings 2 and 3): the host as it is, but
- * a PID namespace of its own, with its own /proc, ending with the factory. Claude Code starts each
- * Bash command, a background task's included, in a session and process group of its own, outside
- * claude's; inside this namespace every one of them ends once its first process does, nested
- * namespaces included, and that process ends with this bwrap, which the launcher starts and
- * records as the session's group: so a factory SIGKILLed, or this bwrap killed alone, leaves
- * nothing of the session running.
- */
-export const CONTAIN = [
-  ...['--dev-bind', '/', '/', '--proc', '/proc'],
-  ...['--unshare-pid', '--die-with-parent', '--'],
-] as const;
 /** Claude Code's own sandbox, in the shape each Bash command starts it, for the nested probe. */
 const NESTED = [
   ...['--new-session', '--die-with-parent', '--unshare-net', '--unshare-pid'],
   ...['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', 'true'],
 ];
+/** A denied read the box can check as a path: one under home, not a pattern below the clone. */
+const plain = (path: string) => path.startsWith('~/');
 /** How long the nested probe may run, in ms, killed with SIGKILL past it. */
 const PROBE = 30_000;
 /** The longest line `line` is given, in characters; a longer one is cut there, the rest skipped. */
@@ -1069,7 +1059,7 @@ const mismatch = (problems: readonly string[]) =>
  * session; a missing log has none, and one that cannot be read says why.
  */
 function blocked(home: string, id: string, tool: string) {
-  const read = readEvents(sessionEvents(home, id), id);
+  const read = readEvents(boxedEvents(home, id), id);
   if ('missing' in read) return { refusals: [], unread: [], missing: true };
   if ('events' in read) {
     const refusals = read.events
@@ -1108,7 +1098,7 @@ function contextFull(home: string, id: string): boolean | null {
  * through `visible()`, or that it logged none, and where the log is.
  */
 function startRefusal(home: string, id: string): string {
-  const log = sessionEvents(home, id);
+  const log = boxedEvents(home, id);
   const read = blocked(home, id, 'SessionStart');
   if ('error' in read) return `its log ${log} cannot be read: ${read.error}`;
   const { refusals, unread } = read;
@@ -1789,7 +1779,6 @@ export class LocalLauncher implements LocalSessionLauncher {
         });
         await this.shellNames(empty, env);
         await this.claudeVersion(empty, env);
-        this.nested(env);
         const proc = () => new ProcScan(this.options.proc);
         // Before the spawn: once claude runs, a failure here would stop it unrecorded.
         const boot = step("reading the kernel's boot id", () => proc().boot());
@@ -1813,13 +1802,23 @@ export class LocalLauncher implements LocalSessionLauncher {
           writeFileSync(files.record, `${JSON.stringify(written, null, 2)}\n`, WRITE_ONCE);
           return written;
         });
+        const contain = step("making the session's box", () =>
+          this.box(request.role, files, [files.record, files.settings, files.mcp], {
+            ...{ clone: cwd, project: record.project, tmp, folders },
+          }),
+        );
+        this.nested(env, contain, cwd);
         const live = liveCheck(
           files.id,
           request.role,
           model,
           () => {
             try {
-              return hasPassed(this.options.home, files.id);
+              return hasPassed(
+                this.options.home,
+                files.id,
+                boxedPassed(this.options.home, files.id),
+              );
             } catch (err) {
               const why = err instanceof Error ? err.message : String(err);
               throw new SessionFailed(`its passed record could not be read: ${visible(why)}`, true);
@@ -1861,7 +1860,7 @@ export class LocalLauncher implements LocalSessionLauncher {
             result = await this.run('claude', invocation, {
               // The token is claude's alone: no check before the spawn runs with it.
               env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: login.token },
-              ...{ cwd, group: true, line: live.line, contain: CONTAIN },
+              ...{ cwd, group: true, line: live.line, contain },
               chunk: () => {
                 live.silence = Math.max(live.silence, Date.now() - heard);
                 heard = Date.now();
@@ -2151,10 +2150,10 @@ export class LocalLauncher implements LocalSessionLauncher {
    * before every spawn (T061): if it fails, no session starts, so none runs uncontained or without
    * its sandbox.
    */
-  private nested(env: NodeJS.ProcessEnv) {
-    const argv = [...CONTAIN, 'bwrap', ...NESTED];
+  private nested(env: NodeJS.ProcessEnv, contain: readonly string[], cwd: string) {
+    const argv = [...contain, 'bwrap', ...NESTED];
     const probe = spawnSync('bwrap', argv, {
-      ...{ env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      ...{ env, cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
       ...{ timeout: PROBE, killSignal: 'SIGKILL' },
     });
     if (probe.error === undefined && probe.status === 0) return;
@@ -2164,6 +2163,40 @@ export class LocalLauncher implements LocalSessionLauncher {
     throw new LaunchRefused(
       `no local session started: claude runs in a bubblewrap of the factory's, with Claude Code's own sandbox nested inside it, and that failed: ${visible(why)}; check that bwrap ${argv.join(' ')} runs on this machine`,
     );
+  }
+
+  /**
+   * The session's box (box.ts): its mount points made in the session's `box/`, and the folders
+   * of Node, the installed factory and every program the session runs.
+   */
+  private box(
+    role: RoleName,
+    files: SessionFiles,
+    read: readonly string[],
+    at: { clone: string; project: string; tmp: string; folders: readonly string[] },
+  ): string[] {
+    const session = realpathSync(dirname(files.record));
+    for (const file of read) writeFileSync(join(session, 'box', basename(file)), '', WRITE_ONCE);
+    const policy = factoryPolicy();
+    const shell = policy.roles[role].shell.map((prefix) => prefix.split(' ')[0] ?? '');
+    const programs = ['claude', 'factory', 'node', 'npm', 'git', 'gh', 'bwrap', 'socat', ...shell];
+    const tools = [
+      dirname(dirname(realpathSync(process.execPath))),
+      ...[CODE, 'factory', 'node_modules', 'package.json'].map((name) => join(ROOT, name)),
+    ];
+    for (const program of new Set(programs)) {
+      const found = located(program, at.folders);
+      if (found === undefined) continue;
+      // A virtual environment's root, which its bin needs, and the PATH folder of a link to it.
+      const bin = dirname(found.real);
+      const venv = existsSync(join(dirname(bin), 'pyvenv.cfg')) ? dirname(bin) : bin;
+      tools.push(dirname(found.at), venv);
+    }
+    return boxArgs({
+      ...{ home: realpathSync(this.options.home), session, tools },
+      ...{ clone: at.clone, project: at.project, tmp: at.tmp },
+      ...{ files: read.map((file) => basename(file)), denied: policy.denyRead.filter(plain) },
+    });
   }
 
   /** The project's gh token, for a role with `gh` in its shell. */
@@ -2197,7 +2230,10 @@ export class LocalLauncher implements LocalSessionLauncher {
       this.writeSettings(request, files, { clone, tmp, tests: this.testFiles(clone), folders });
       const { caps } = factoryPolicy().roles[request.role];
       const argv = localInvocation(request, files, model, caps.turns);
-      return { files, tmp, env, argv, contain: CONTAIN };
+      const read = [files.settings, files.mcp];
+      const project = realpathSync(request.project);
+      const contain = this.box(request.role, files, read, { clone, project, tmp, folders });
+      return { files, tmp, env, argv, contain };
     } catch (err) {
       if (tmp !== undefined) rmSync(tmp, { recursive: true, force: true });
       rmSync(dirname(files.record), { recursive: true, force: true });
@@ -2289,6 +2325,9 @@ export class LocalLauncher implements LocalSessionLauncher {
     try {
       mkdirSync(dir, { mode: 0o700 });
       mkdirSync(join(dir, 'config'), { mode: 0o700 });
+      // What the box mounts over this folder, with a mount point for each part bound into it.
+      mkdirSync(join(dir, 'box'), { mode: 0o700 });
+      mkdirSync(join(dir, 'box', 'config'), { mode: 0o700 });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
       throw new LaunchRefused(`no local session started: the session folder ${dir} already exists`);
