@@ -2189,7 +2189,9 @@ describe('LocalLauncher (research R8, R9)', () => {
       const refused = setup({ run: unreadable }).launch(REQUEST);
       await expect(refused).rejects.toThrow(SessionFailed);
       await expect(refused).rejects.toMatchObject({ urgent: true });
-      await expect(refused).rejects.toThrow(/its passed record could not be read: .*EISDIR/);
+      await expect(refused).rejects.toThrow(
+        /its passed record could not be read: .*passed\.json is not a regular file/,
+      );
     });
 
     it('reads the init message after a hook system line that comes before it', async () => {

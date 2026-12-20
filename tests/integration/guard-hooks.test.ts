@@ -218,7 +218,9 @@ describe('the guard hooks (T086)', () => {
     mkdirSync(passedRecord(at.home), { recursive: true });
     const blocked = await hook(kind, at, tool, input);
     expect(blocked.code).toBe(2);
-    expect(blocked.stderr).toMatch(new RegExp(`refused: ${kind} failed: .*EISDIR`));
+    expect(blocked.stderr).toMatch(
+      new RegExp(`refused: ${kind} failed: .*passed\\.json is not a regular file`),
+    );
     const logged = events(sessionLog(at.home));
     expect(logged.map((e) => [e.kind, String(e.input_summary).split(':')[0]])).toEqual([
       ['blocked', 'internal-error'],

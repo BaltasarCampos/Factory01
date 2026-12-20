@@ -6,7 +6,7 @@
 // repository and inbox issue. A missing or malformed record is an error, and the caller blocks.
 // The session's events go to `events.jsonl` beside it, never into the clone; factory code copies
 // them into the feature's log or the factory log afterwards (slice 28-5).
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { appendEvent, type EventInput } from '../events/append.js';
 import { sessionFields } from '../events/schema.js';
@@ -97,17 +97,33 @@ export function readSessionRecord(home: string, given: unknown): SessionRecord {
   return r as unknown as SessionRecord;
 }
 
+/** The most a passed record holds: it is one short line. */
+const MAX_PASSED = 4096;
+
 /**
  * Whether the session-start hook passed this session: its passed record names it. Only a missing
- * record is "not passed"; any other read error is thrown, never read as either answer.
+ * record is "not passed"; any other read error is thrown, never read as either answer. The session
+ * can write where it lies, so it is never followed as a link nor waited on as a FIFO, and only a
+ * short regular file is read.
  */
 export function hasPassed(home: string, session: string): boolean {
-  let text: string;
+  const path = passedPath(home, session);
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
+  let fd: number;
   try {
-    text = readFileSync(passedPath(home, session), 'utf8');
+    fd = openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
+  }
+  let text: string;
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new HookError(`${path} is not a regular file`);
+    if (stat.size > MAX_PASSED) throw new HookError(`${path} is too large to be a passed record`);
+    text = readFileSync(fd, 'utf8');
+  } finally {
+    closeSync(fd);
   }
   try {
     return (JSON.parse(text) as { session?: unknown } | null)?.session === session;
