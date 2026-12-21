@@ -16,6 +16,8 @@ export function testBox() {
     return join(home, name);
   }) as [string, string];
   const tmp = realpathSync(tempDir());
+  // The factory's clone has a git folder of its own, the one part of it the box shows.
+  mkdirSync(join(project, '.git', 'objects'), { recursive: true });
   const layout = { home, session, clone, project, tmp, files: [], tools: [], denied: [] };
   return { ...layout, args: boxArgs(layout) };
 }

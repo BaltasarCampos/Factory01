@@ -2230,7 +2230,8 @@ export class LocalLauncher implements LocalSessionLauncher {
       this.writeSettings(request, files, { clone, tmp, tests: this.testFiles(clone), folders });
       const { caps } = factoryPolicy().roles[request.role];
       const argv = localInvocation(request, files, model, caps.turns);
-      const read = [files.settings, files.mcp];
+      // The record too, as launch() binds it: the kit writes it before the spawn.
+      const read = [files.record, files.settings, files.mcp];
       const project = realpathSync(request.project);
       const contain = this.box(request.role, files, read, { clone, project, tmp, folders });
       return { files, tmp, env, argv, contain };

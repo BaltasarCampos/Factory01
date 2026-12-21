@@ -150,8 +150,13 @@ function fakeRunner(
   /** What `bash -lc` and `bash -ic` list as their functions and aliases. */
   shells: Record<string, string> = {},
 ) {
-  const calls: { program: string; args: readonly string[]; cwd: string; env: NodeJS.ProcessEnv }[] =
-    [];
+  const calls: {
+    program: string;
+    args: readonly string[];
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    contain?: readonly string[];
+  }[] = [];
   const run: Runner = (program, args, options) => {
     calls.push({ program, args, ...options });
     if (args[0] === '--version')
@@ -843,6 +848,8 @@ describe('LocalLauncher (research R8, R9)', () => {
       readFileSync(launched.settings, 'utf8'),
     );
     expect(readFileSync(shape.files.mcp, 'utf8')).toBe(readFileSync(launched.mcp, 'utf8'));
+    // The box's arguments too, record included, but for the session's own folders.
+    expect(shape.contain.map(swap)).toEqual(launch?.contain);
     // It writes no record and starts nothing.
     expect(existsSync(shape.files.record)).toBe(false);
     expect(t.sessions()).toHaveLength(1);
@@ -951,7 +958,8 @@ describe('LocalLauncher (research R8, R9)', () => {
           claudeJson: ['append', join(home, '.claude.json')],
           claudeFolder: ['append', join(home, '.claude', '.credentials.json')],
           cloneRead: ['read', join(project, '.git', 'HEAD')],
-          cloneFile: ['create', join(project, 'planted')],
+          // Untracked in the factory's clone, the Owner's own working tree: not shown at all.
+          untracked: ['read', plant(join(project, '.env'), 'TOKEN=secret\n')],
           cloneRef: ['create', join(project, '.git', 'refs', 'heads', 'planted')],
           cloneConfig: ['openw', join(project, '.git', 'config')],
           ...Object.fromEntries(
@@ -1039,10 +1047,12 @@ describe('LocalLauncher (research R8, R9)', () => {
       expect([host.claudeJson, host.credentials]).toEqual(['# marker\n', '# marker\n']);
     });
 
-    it("shows the factory's own clone, read-only", async () => {
+    it("shows the factory's clone's git folder alone, read-only", async () => {
       expect((await answers('cloneRead'))[0]).toMatch(/^ref: /);
-      const writes = ['cloneFile', 'cloneRef', 'cloneConfig'];
+      const writes = ['cloneRef', 'cloneConfig'];
       expect(await answers(...writes)).toEqual(each(writes, 'EROFS'));
+      // The rest of that clone is the Owner's working tree; an untracked .env there is not shown.
+      expect(await answers('untracked')).toEqual(['ENOENT']);
     });
 
     it("lets the session write none of the launcher's files, existing or not", async () => {
