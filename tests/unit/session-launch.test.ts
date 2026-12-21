@@ -61,7 +61,14 @@ import { testBox } from '../helpers/box.js';
 import { mountLog } from '../helpers/session.js';
 import { roleVersion } from '../../src/events/schema.js';
 import { runPreCompact } from '../../src/hooks/pre-compact.js';
-import { logBlocked, readSessionRecord } from '../../src/hooks/session.js';
+import { readEvents } from '../../src/hooks/session-log.js';
+import {
+  boxedEvents,
+  boxedPassed,
+  hasPassed,
+  logBlocked,
+  readSessionRecord,
+} from '../../src/hooks/session.js';
 import { DEFINE_BRANCH } from '../../src/install/project.js';
 import { MCP_JSON } from '../../src/install/render.js';
 import { alertFile } from '../../src/notify/alert-record.js';
@@ -972,6 +979,11 @@ describe('LocalLauncher (research R8, R9)', () => {
           homeSocket: ['connect', await listen(home)],
           tmpSocket: ['connect', await listen(realpathSync(tempDir()))],
           varTmpSocket: ['connect', await listen(shared)],
+          // Every folder the box shows empty is read-only, home and the shared ones alike.
+          homeWrite: ['create', join(home, 'planted')],
+          tmpWrite: ['create', '/tmp/factory-box-planted'],
+          varTmpWrite: ['create', '/var/tmp/factory-box-planted'],
+          runWrite: ['create', '/run/factory-box-planted'],
           run: ['list', '/run'],
           mnt: ['list', '/mnt'],
           dev: ['list', '/dev'],
@@ -1069,6 +1081,11 @@ describe('LocalLauncher (research R8, R9)', () => {
       expect(await answers(...sockets)).toEqual(each(sockets, 'ENOENT'));
     });
 
+    it('shows every hidden folder read-only', async () => {
+      const writes = ['homeWrite', 'tmpWrite', 'varTmpWrite', 'runWrite'];
+      expect(await answers(...writes)).toEqual(each(writes, 'EROFS'));
+    });
+
     it("shows /run and /mnt empty but for the path to the host's resolver, and a /dev of its own", async () => {
       // The box binds the resolver's file where it lies in a hidden folder: on a runner whose
       // /etc/resolv.conf links into /run, that path is all /run shows.
@@ -1149,6 +1166,132 @@ describe('LocalLauncher (research R8, R9)', () => {
     );
   });
 
+  describe("the hooks in the session's box (T086, 28-5c-7c-2)", () => {
+    const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
+    type Ran = { status: number | null; stdout: string; stderr: string };
+
+    /**
+     * One launch of a Security session, each hook run in its real box by the command the rendered
+     * settings carry, with the environment claude gets and the input claude sends. The CLI is the
+     * built one, `dist/`, which CI builds first and `npm run build` makes here.
+     */
+    async function hooks() {
+      const dist = join(ROOT, 'dist');
+      const main = join(dist, 'cli', 'main.js');
+      if (
+        !existsSync(main) ||
+        readdirSync(join(ROOT, 'src'), { recursive: true }).some(
+          (file) => statSync(join(ROOT, 'src', String(file))).mtimeMs > statSync(main).mtimeMs,
+        )
+      )
+        throw new Error('dist/ is missing or older than src/: run npm run build first');
+      let bin = '';
+      const ran: Record<string, Ran> = {};
+      const host: Record<string, unknown> = {};
+      const run: Runner = async (program, args, options) => {
+        if (args[0] !== '-p') return fakeRunner().run(program, args, options);
+        const id = basename(dirname(args[args.indexOf('--settings') + 1] ?? ''));
+        const home = realpathSync(t.home);
+        const clone = options.cwd;
+        const base = {
+          session_id: id,
+          cwd: clone,
+          agent_type: 'security',
+          permission_mode: 'dontAsk',
+        };
+        // Production's box shows the folder the factory runs from, dist/; the tests run from src/.
+        const open = options.contain ?? [];
+        const at = open.indexOf('--remount-ro');
+        const contain = [...open.slice(0, at), '--ro-bind', dist, dist, ...open.slice(at)];
+        const inBox = (name: string, input: object): Promise<Ran> => {
+          const stdin = JSON.stringify({ ...base, ...input });
+          return runProcess('sh', ['-c', 'printf %s "$1" | factory hook "$2"', '_', stdin, name], {
+            ...{ cwd: clone, env: { ...options.env, PATH: `${bin}:/usr/bin:/bin` }, group: true },
+            contain,
+          });
+        };
+        const use = (tool: string, input: object, event = 'PreToolUse') => ({
+          hook_event_name: event,
+          tool_name: tool,
+          tool_input: input,
+        });
+        const report = join(clone, 'specs', '42-add-login', 'reports', 'security.md');
+        ran.earlyGate = await inBox('gate', use('Read', { file_path: report }));
+        ran.start = await inBox('session-start', { hook_event_name: 'SessionStart' });
+        host.passed = hasPassed(home, id, boxedPassed(home, id));
+        ran.gate = await inBox('gate', use('Read', { file_path: report }));
+        ran.writeOk = await inBox('path-guard', use('Write', { file_path: report }));
+        ran.writeNo = await inBox(
+          'path-guard',
+          use('Write', { file_path: join(clone, 'src', 'x.ts') }),
+        );
+        ran.readOk = await inBox('read-guard', use('Read', { file_path: report }));
+        ran.readNo = await inBox(
+          'read-guard',
+          use('Read', { file_path: join(home, '.factory', 'claude-token') }),
+        );
+        ran.bashOk = await inBox('command-guard', use('Bash', { command: 'semgrep --version' }));
+        ran.bashNo = await inBox('command-guard', use('Bash', { command: 'git push origin main' }));
+        ran.log = await inBox('log', use('Read', { file_path: report }, 'PostToolUse'));
+        ran.compact = await inBox('pre-compact', { hook_event_name: 'PreCompact' });
+        const log = readEvents(boxedEvents(home, id), id);
+        host.events = 'events' in log ? log.events : log;
+        host.links = statSync(boxedEvents(home, id)).nlink;
+        return fakeRunner().run(program, args, options);
+      };
+      const t = setup({
+        run,
+        path: (home) => {
+          const shim = join(realpathSync(home), 'factory-bin');
+          mkdirSync(shim);
+          writeFileSync(join(shim, 'factory'), `#!/bin/sh\nexec node ${main} "$@"\n`, {
+            mode: 0o755,
+          });
+          bin = `${shim}:${standIns('gh', 'semgrep', 'gitleaks')}:${launchFolder()}`;
+          return bin;
+        },
+      });
+      host.failed = await t.launch({ ...REQUEST, role: 'security', station: 5 }).then(
+        () => undefined,
+        (err: unknown) => String(err),
+      );
+      return { ran, host };
+    }
+    let launched: ReturnType<typeof hooks> | undefined;
+    const box = () => (launched ??= hooks());
+    const status = async (...names: string[]) => {
+      const { ran } = await box();
+      return names.map((name) => ran[name]?.status);
+    };
+    const refused = (name: string) => box().then(({ ran }) => ran[name]?.stderr ?? '');
+
+    it('start the session: the check passes, and its record lies in box/ for the launcher', async () => {
+      expect(await status('earlyGate', 'start', 'gate')).toEqual([2, 0, 0]);
+      expect((await box()).host).toMatchObject({ passed: true, failed: undefined, links: 1 });
+    });
+
+    it('guard Write, Read and Bash as they do outside: the allowed pass and the refused exit 2', async () => {
+      expect(await status('writeOk', 'writeNo', 'readOk', 'readNo', 'bashOk', 'bashNo')).toEqual([
+        0, 2, 0, 2, 0, 2,
+      ]);
+      expect(await refused('writeNo')).toContain('path-guard');
+      expect(await refused('readNo')).toContain('read-guard');
+      expect(await refused('bashNo')).toContain('command-guard');
+    });
+
+    it('log to the session log, which the launcher reads in box/ and appends to', async () => {
+      expect(await status('log')).toEqual([0]);
+      const { events } = (await box()).host as { events: { kind: string; tool?: string }[] };
+      expect(events.filter((e) => e.kind === 'tool_call').map((e) => e.tool)).toEqual(['Read']);
+      expect(events.filter((e) => e.kind === 'blocked')).toHaveLength(5);
+    });
+
+    it('block a compaction, and say why in the log', async () => {
+      expect(await status('compact')).toEqual([2]);
+      expect(await refused('compact')).toContain('pre-compact');
+    });
+  });
+
   it("refuses a launch, counting nothing, when Claude Code's sandbox cannot start inside the factory's bubblewrap (T061)", async () => {
     const heard: string[] = [];
     const t = setup({
@@ -1219,7 +1362,7 @@ describe('LocalLauncher (research R8, R9)', () => {
     const tmp = env.TMPDIR ?? '';
     expect(Object.keys(env).sort()).toEqual(
       ['CLAUDE_CODE_TMPDIR', 'FACTORY_ITEM', 'FACTORY_ROLE', 'FACTORY_SESSION', 'FACTORY_STATION']
-        .concat(['HOME', 'LANG', 'PATH', 'TERM', 'TMPDIR', 'npm_config_cache'])
+        .concat(['HOME', 'LANG', 'PATH', 'TERM', 'TMPDIR', 'npm_config_cache', 'GH_CONFIG_DIR'])
         .concat(['npm_config_yes', 'npm_config_ignore_scripts'])
         .concat(['CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR', 'BASH_MAX_TIMEOUT_MS'])
         .concat(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_DISABLE_CRON', 'DISABLE_UPDATES'])
@@ -1245,6 +1388,8 @@ describe('LocalLauncher (research R8, R9)', () => {
     expect(env.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR).toBe('1');
     expect(tmp).toMatch(/^\/tmp\/factory-42-/);
     expect(env).toMatchObject({ CLAUDE_CODE_TMPDIR: tmp, npm_config_cache: join(tmp, 'npm') });
+    // gh's state is in the session's temporary folder too, never in home, which the box shows read-only.
+    expect(env.GH_CONFIG_DIR).toBe(join(tmp, 'gh'));
     // No npm script runs in a session and npx installs nothing (T061).
     expect(env).toMatchObject({ npm_config_yes: 'false', npm_config_ignore_scripts: 'true' });
     // git's identity in the clone's own config, so the Owner's global config never reaches it.

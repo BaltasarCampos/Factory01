@@ -197,6 +197,9 @@ export function boxArgs(layout: Layout): string[] {
     // no process in the box has a controlling terminal (Owner decisions 2026-12-16 and -20).
     ...['--tmpfs', '/dev', ...DEV, '--dev-bind', '/dev/tty', '/dev/tty'],
     ...mounts.flatMap((mount) => mount.args),
+    // What the box shows empty stays empty: its memory has no other limit (Owner decision
+    // 2026-12-20). Folders bound into it above stay as they were bound.
+    ...hidden.flatMap((dir) => ['--remount-ro', dir]),
     ...['--proc', '/proc', '--unshare-pid', '--unshare-ipc', '--unshare-uts'],
     ...['--die-with-parent', '--'],
   ];

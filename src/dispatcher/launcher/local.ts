@@ -2280,6 +2280,8 @@ export class LocalLauncher implements LocalSessionLauncher {
       GIT_CONFIG_VALUE_1: 'false',
       // Home is unreadable to sandboxed shells (T183): their temporary files and npm's cache here.
       ...{ TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, npm_config_cache: join(tmp, 'npm') },
+      // gh's own state, in the same folder, so it writes nothing to home, which the box shows read-only.
+      GH_CONFIG_DIR: join(tmp, 'gh'),
       // No script runs and npx installs nothing; the command guard refuses the flags that beat these.
       ...{ npm_config_yes: 'false', npm_config_ignore_scripts: 'true' },
     };
