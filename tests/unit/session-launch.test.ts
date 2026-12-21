@@ -61,10 +61,12 @@ import { testBox } from '../helpers/box.js';
 import { mountLog } from '../helpers/session.js';
 import { roleVersion } from '../../src/events/schema.js';
 import { runPreCompact } from '../../src/hooks/pre-compact.js';
+import { passedRef } from '../../src/hooks/session-commits.js';
 import { readEvents } from '../../src/hooks/session-log.js';
 import {
   boxedEvents,
   boxedPassed,
+  ghConfigDir,
   hasPassed,
   logBlocked,
   readSessionRecord,
@@ -1172,12 +1174,34 @@ describe('LocalLauncher (research R8, R9)', () => {
     /** Real Prettier, tsc and bubblewrap, nested: past Vitest's 5 s, as post-edit-sandbox.test.ts has it. */
     const SLOW = 120_000;
 
+    /** What `driven` gives its steps: the session's own, and the real box to run things in. */
+    interface Step {
+      id: string;
+      home: string;
+      clone: string;
+      tmp: string;
+      args: readonly string[];
+      inBox: (argv: string[], stdin?: string) => Promise<Ran>;
+      hook: (name: string, input: object) => Promise<Ran>;
+      use: (tool: string, input: object, event?: string) => object;
+    }
+
     /**
-     * One launch of a Security session, each hook run in its real box by the command the rendered
-     * settings carry, with the environment claude gets and the input claude sends. The CLI is the
-     * built one, `dist/`, which CI builds first and `npm run build` makes here.
+     * One launch whose claude is a stand-in that runs `steps` in the session's real box: each hook
+     * by the command the rendered settings carry, with the environment claude gets and the input
+     * claude sends. The CLI is the built one, `dist/`, which CI builds first and `npm run build`
+     * makes here.
      */
-    async function hooks() {
+    async function driven(
+      request: Omit<LaunchRequest, 'project'>,
+      steps: (step: Step) => Promise<void>,
+      options: {
+        handover?: null;
+        gh?: string;
+        roles?: Record<string, string>;
+        before?: (repo: ReturnType<typeof setup>['repo']) => void;
+      } = {},
+    ) {
       const dist = join(ROOT, 'dist');
       const main = join(dist, 'cli', 'main.js');
       if (
@@ -1188,26 +1212,21 @@ describe('LocalLauncher (research R8, R9)', () => {
       )
         throw new Error('dist/ is missing or older than src/: run npm run build first');
       let bin = '';
-      const ran: Record<string, Ran> = {};
-      const host: Record<string, unknown> = {};
-      const run: Runner = async (program, args, options) => {
-        if (args[0] !== '-p') return fakeRunner().run(program, args, options);
+      const run: Runner = async (program, args, spawned) => {
+        if (args[0] !== '-p') return fakeRunner().run(program, args, spawned);
         const id = basename(dirname(args[args.indexOf('--settings') + 1] ?? ''));
-        const home = realpathSync(t.home);
-        const clone = options.cwd;
+        const clone = spawned.cwd;
         const base = {
-          session_id: id,
-          cwd: clone,
-          agent_type: 'security',
-          permission_mode: 'dontAsk',
+          ...{ session_id: id, cwd: clone, permission_mode: 'dontAsk' },
+          agent_type: request.role,
         };
         // Production's box shows the folder the factory runs from, dist/; the tests run from src/.
-        const open = options.contain ?? [];
+        const open = spawned.contain ?? [];
         const at = open.indexOf('--remount-ro');
         const contain = [...open.slice(0, at), '--ro-bind', dist, dist, ...open.slice(at)];
         const inBox = (argv: string[], stdin = ''): Promise<Ran> =>
           runProcess('sh', ['-c', 'in=$1; shift; printf %s "$in" | "$@"', '_', stdin, ...argv], {
-            ...{ cwd: clone, env: { ...options.env, PATH: `${bin}:/usr/bin:/bin` }, group: true },
+            ...{ cwd: clone, env: { ...spawned.env, PATH: `${bin}:/usr/bin:/bin` }, group: true },
             contain,
           });
         const hook = (name: string, input: object) =>
@@ -1217,91 +1236,125 @@ describe('LocalLauncher (research R8, R9)', () => {
           tool_name: tool,
           tool_input: input,
         });
-        const report = join(clone, 'specs', '42-add-login', 'reports', 'security.md');
-        ran.earlyGate = await hook('gate', use('Read', { file_path: report }));
-        ran.start = await hook('session-start', { hook_event_name: 'SessionStart' });
-        host.passed = hasPassed(home, id, boxedPassed(home, id));
-        ran.gate = await hook('gate', use('Read', { file_path: report }));
-        ran.writeOk = await hook('path-guard', use('Write', { file_path: report }));
-        ran.writeNo = await hook(
-          'path-guard',
-          use('Write', { file_path: join(clone, 'src', 'x.ts') }),
-        );
-        ran.readOk = await hook('read-guard', use('Read', { file_path: report }));
-        ran.readNo = await hook(
-          'read-guard',
-          use('Read', { file_path: join(home, '.factory', 'claude-token') }),
-        );
-        ran.bashOk = await hook('command-guard', use('Bash', { command: 'semgrep --version' }));
-        ran.bashNo = await hook('command-guard', use('Bash', { command: 'git push origin main' }));
-        ran.log = await hook('log', use('Read', { file_path: report }, 'PostToolUse'));
-        ran.compact = await hook('pre-compact', { hook_event_name: 'PreCompact' });
-        // post-edit's own box starts inside the session's, and Prettier and tsc run in it as outside.
-        const modules = join(ROOT, 'node_modules');
-        mkdirSync(join(clone, 'node_modules', '.bin'), { recursive: true });
-        for (const [bin, at] of [
-          ['prettier', 'prettier/bin/prettier.cjs'],
-          ['tsc', 'typescript/bin/tsc'],
-        ] as const)
-          symlinkSync(join(modules, at), join(clone, 'node_modules', '.bin', bin));
-        writeFileSync(
-          join(clone, 'tsconfig.json'),
-          '{"compilerOptions":{"strict":true,"module":"nodenext","types":[]}}',
-        );
-        mkdirSync(join(clone, 'src'), { recursive: true });
-        writeFileSync(join(clone, 'src', 'a.ts'), 'export const a   =  1\n');
-        writeFileSync(join(clone, 'src', 'b.ts'), 'export const b: number = "x";\n');
-        const edit = (file: string) =>
-          hook('post-edit', use('Write', { file_path: join(clone, 'src', file) }, 'PostToolUse'));
-        ran.dev = await inBox(['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', 'true']);
-        ran.format = await edit('a.ts');
-        ran.types = await edit('b.ts');
-        host.formatted = readFileSync(join(clone, 'src', 'a.ts'), 'utf8');
-        // The factory's MCP server, as mcp.json starts it: it lists its tools and logs an event.
-        const mcp = JSON.parse(
-          readFileSync(args[args.indexOf('--mcp-config') + 1] ?? '', 'utf8'),
-        ) as {
-          mcpServers: { factory: { command: string; args: string[] } };
-        };
-        const { command, args: rest } = mcp.mcpServers.factory;
-        const rpc = (id: number, method: string, params: object = {}) =>
-          JSON.stringify({ jsonrpc: '2.0', id, method, params });
-        const start = {
-          protocolVersion: '2025-03-26',
-          capabilities: {},
-          clientInfo: { name: 'row', version: '1' },
-        };
-        const call = {
-          name: 'log_event',
-          arguments: { item: 42, kind: 'tool_call', tool: 'Bash' },
-        };
-        const input = [
-          rpc(1, 'initialize', start),
-          rpc(2, 'tools/list'),
-          rpc(3, 'tools/call', call),
-        ];
-        ran.mcp = await inBox([command, ...rest], `${input.join('\n')}\n`);
-        const log = readEvents(boxedEvents(home, id), id);
-        host.events = 'events' in log ? log.events : log;
-        host.links = statSync(boxedEvents(home, id)).nlink;
-        return fakeRunner().run(program, args, options);
+        await steps({
+          id,
+          home: realpathSync(t.home),
+          clone,
+          tmp: spawned.env.TMPDIR ?? '',
+          args,
+          inBox,
+          hook,
+          use,
+        });
+        return fakeRunner().run(program, args, spawned);
       };
+      const files = { ...GUARDED, ...options.roles };
+      // The real bubblewrap, which the hand-over's own sandbox runs, not the launch tests' stand-in.
       const t = setup({
-        run,
+        ...{ run, stubs: false, release: () => manifestOf(files) },
+        ...(options.roles === undefined ? {} : { mainFiles: options.roles }),
+        ...(options.handover === null ? { handover: null } : {}),
         path: (home) => {
           const shim = join(realpathSync(home), 'factory-bin');
           mkdirSync(shim);
           writeFileSync(join(shim, 'factory'), `#!/bin/sh\nexec node ${main} "$@"\n`, {
             mode: 0o755,
           });
-          bin = `${shim}:${standIns('gh', 'semgrep', 'gitleaks')}:${launchFolder()}`;
-          return bin;
+          const stand = standIns('gh', 'semgrep', 'gitleaks', 'socat');
+          if (options.gh !== undefined)
+            writeFileSync(join(stand, 'gh'), options.gh, { mode: 0o755 });
+          bin = `${shim}:${stand}:${launchFolder()}`;
+          return `${bin}:/usr/bin:/bin`;
         },
       });
-      host.failed = await t.launch({ ...REQUEST, role: 'security', station: 5 }).then(
+      options.before?.(t.repo);
+      const failed = await t.launch(request).then(
         () => undefined,
         (err: unknown) => String(err),
       );
+      return { t, failed };
+    }
+
+    async function hooks() {
+      const ran: Record<string, Ran> = {};
+      const host: Record<string, unknown> = {};
+      const { failed } = await driven(
+        { ...REQUEST, role: 'security', station: 5 },
+        async (step) => {
+          const { id, home, clone, args, hook, inBox, use } = step;
+          const report = join(clone, 'specs', '42-add-login', 'reports', 'security.md');
+          ran.earlyGate = await hook('gate', use('Read', { file_path: report }));
+          ran.start = await hook('session-start', { hook_event_name: 'SessionStart' });
+          host.passed = hasPassed(home, id, boxedPassed(home, id));
+          ran.gate = await hook('gate', use('Read', { file_path: report }));
+          ran.writeOk = await hook('path-guard', use('Write', { file_path: report }));
+          ran.writeNo = await hook(
+            'path-guard',
+            use('Write', { file_path: join(clone, 'src', 'x.ts') }),
+          );
+          ran.readOk = await hook('read-guard', use('Read', { file_path: report }));
+          ran.readNo = await hook(
+            'read-guard',
+            use('Read', { file_path: join(home, '.factory', 'claude-token') }),
+          );
+          ran.bashOk = await hook('command-guard', use('Bash', { command: 'semgrep --version' }));
+          ran.bashNo = await hook(
+            'command-guard',
+            use('Bash', { command: 'git push origin main' }),
+          );
+          ran.log = await hook('log', use('Read', { file_path: report }, 'PostToolUse'));
+          ran.compact = await hook('pre-compact', { hook_event_name: 'PreCompact' });
+          // post-edit's own box starts inside the session's, and Prettier and tsc run in it as outside.
+          const modules = join(ROOT, 'node_modules');
+          mkdirSync(join(clone, 'node_modules', '.bin'), { recursive: true });
+          for (const [bin, at] of [
+            ['prettier', 'prettier/bin/prettier.cjs'],
+            ['tsc', 'typescript/bin/tsc'],
+          ] as const)
+            symlinkSync(join(modules, at), join(clone, 'node_modules', '.bin', bin));
+          writeFileSync(
+            join(clone, 'tsconfig.json'),
+            '{"compilerOptions":{"strict":true,"module":"nodenext","types":[]}}',
+          );
+          mkdirSync(join(clone, 'src'), { recursive: true });
+          writeFileSync(join(clone, 'src', 'a.ts'), 'export const a   =  1\n');
+          writeFileSync(join(clone, 'src', 'b.ts'), 'export const b: number = "x";\n');
+          const edit = (file: string) =>
+            hook('post-edit', use('Write', { file_path: join(clone, 'src', file) }, 'PostToolUse'));
+          ran.dev = await inBox(['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', 'true']);
+          ran.format = await edit('a.ts');
+          ran.types = await edit('b.ts');
+          host.formatted = readFileSync(join(clone, 'src', 'a.ts'), 'utf8');
+          // The factory's MCP server, as mcp.json starts it: it lists its tools and logs an event.
+          const mcp = JSON.parse(
+            readFileSync(args[args.indexOf('--mcp-config') + 1] ?? '', 'utf8'),
+          ) as {
+            mcpServers: { factory: { command: string; args: string[] } };
+          };
+          const { command, args: rest } = mcp.mcpServers.factory;
+          const rpc = (id: number, method: string, params: object = {}) =>
+            JSON.stringify({ jsonrpc: '2.0', id, method, params });
+          const start = {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'row', version: '1' },
+          };
+          const call = {
+            name: 'log_event',
+            arguments: { item: 42, kind: 'tool_call', tool: 'Bash' },
+          };
+          const input = [
+            rpc(1, 'initialize', start),
+            rpc(2, 'tools/list'),
+            rpc(3, 'tools/call', call),
+          ];
+          ran.mcp = await inBox([command, ...rest], `${input.join('\n')}\n`);
+          const log = readEvents(boxedEvents(home, id), id);
+          host.events = 'events' in log ? log.events : log;
+          host.links = statSync(boxedEvents(home, id)).nlink;
+        },
+      );
+      host.failed = failed;
       return { ran, host };
     }
     let launched: ReturnType<typeof hooks> | undefined;
@@ -1365,6 +1418,153 @@ describe('LocalLauncher (research R8, R9)', () => {
         const { ran } = await box();
         expect(ran.mcp?.status).toBe(0);
         expect(ran.mcp?.stdout).toMatch(/"name":"log_event"/);
+      },
+      SLOW,
+    );
+
+    const COMPLETE = '## Scans\n\n- semgrep: none\n\n## Findings\n\n- none\n';
+    const FEATURE_DIR = 'specs/42-add-login';
+    /** The passing head the hand-over recorded for a session, or '' when there is none. */
+    const passing = (repo: ReturnType<typeof setup>['repo'], id: string) =>
+      repo.git(['for-each-ref', '--format=%(objectname)', passedRef(id)]);
+
+    /**
+     * Security, whose output the factory commits, stopping in the real box twice: with no report,
+     * then with one, beside a file outside its paths and a line in its log that is no event. The
+     * real hand-over then runs outside the box, on what the box wrote in box/.
+     */
+    async function security() {
+      const ran: Record<string, Ran> = {};
+      let id = '';
+      const { t, failed } = await driven(
+        { ...REQUEST, role: 'security', station: 5 },
+        async (step) => {
+          const { hook, inBox, clone } = step;
+          id = step.id;
+          await hook('session-start', { hook_event_name: 'SessionStart' });
+          ran.early = await hook('stop', { hook_event_name: 'Stop' });
+          mkdirSync(join(clone, FEATURE_DIR, 'reports'), { recursive: true });
+          writeFileSync(join(clone, FEATURE_DIR, 'reports', 'security.md'), COMPLETE);
+          writeFileSync(join(clone, 'planted.txt'), 'outside the role’s paths\n');
+          await inBox([
+            'sh',
+            '-c',
+            'echo not-an-event >> "$HOME/.factory/sessions/$FACTORY_SESSION/events.jsonl"',
+          ]);
+          ran.stop = await hook('stop', { hook_event_name: 'Stop' });
+        },
+        { handover: null },
+      );
+      const head = passing(t.repo, id);
+      const events = head === '' ? '' : t.repo.git(['show', `${head}:${FEATURE_DIR}/events.jsonl`]);
+      return { ran, failed, head, events, links: statSync(boxedEvents(t.home, id)).nlink };
+    }
+    let stopped: ReturnType<typeof security> | undefined;
+    const security_ = () => (stopped ??= security());
+
+    it(
+      'stop a role that commits nothing itself: blocked with no report, passing with one, nothing run outside',
+      async () => {
+        const { ran, failed } = await security_();
+        expect([ran.early?.status, ran.stop?.status, failed]).toEqual([2, 0, undefined]);
+        expect(ran.early?.stderr).toContain('reports/security.md');
+      },
+      SLOW,
+    );
+
+    it(
+      'hand over what the box wrote: the passing head, the events commit and the two alerts',
+      async () => {
+        const { head, events, links } = await security_();
+        expect(head).toMatch(/^[0-9a-f]{40}$/);
+        const alerts = events.split('\n').filter((line) => line.includes('"kind":"alert"'));
+        const said = (text: string) => alerts.some((line) => line.includes(text));
+        // The path outside the role's own, and the line that is no event, replaced by the factory's.
+        expect(said("changed outside the security's paths, never committed: planted.txt")).toBe(
+          true,
+        );
+        expect(said("line 2 of the session's log is not an event")).toBe(true);
+        expect(events.split('\n')).not.toContain('not-an-event');
+        // What the hook wrote in the box is a file of its own, never a link to another.
+        expect(links).toBe(1);
+      },
+      SLOW,
+    );
+
+    it(
+      'stop a role that commits its own work: the hook reads its commit, the hand-over takes it in',
+      async () => {
+        const ran: Record<string, Ran> = {};
+        let id = '';
+        const { t, failed } = await driven(
+          { ...REQUEST, role: 'builder', station: 4, files: ['src/login.ts'] },
+          async (step) => {
+            const { hook, inBox } = step;
+            id = step.id;
+            await hook('session-start', { hook_event_name: 'SessionStart' });
+            ran.none = await hook('stop', { hook_event_name: 'Stop' });
+            const message = 'Add login\n\nFactory-Role: builder\nFactory-Item: 42-add-login';
+            await inBox([
+              'sh',
+              '-c',
+              'mkdir -p src && echo x > src/login.ts && git add src/login.ts && git commit -q -m "$0"',
+              message,
+            ]);
+            ran.commit = await inBox(['git', 'rev-parse', 'HEAD']);
+            ran.stop = await hook('stop', { hook_event_name: 'Stop' });
+          },
+          {
+            ...{ handover: null, roles: { '.claude/agents/builder.md': roleFile('builder') } },
+            before: (repo) => {
+              repo.checkout(BRANCH);
+              const manifest = {
+                item: 42,
+                station: 4,
+                role: 'builder',
+                task: 'T1',
+                files: ['src/login.ts'],
+              };
+              repo.commit(
+                { [`${FEATURE_DIR}/.station.json`]: JSON.stringify(manifest) },
+                'manifest',
+              );
+              repo.push(BRANCH);
+              repo.checkout('main');
+            },
+          },
+        );
+        expect([ran.none?.status, ran.stop?.status, failed]).toEqual([2, 0, undefined]);
+        // The recorded head is the events commit on the Builder's own commit.
+        expect(t.repo.git(['rev-parse', `${passing(t.repo, id)}^`])).toBe(
+          ran.commit?.stdout.trim(),
+        );
+      },
+      SLOW,
+    );
+
+    it(
+      "run Intake's check with gh in the box: its token and the session's own configuration folder",
+      async () => {
+        let seen = '';
+        const gh = '#!/bin/sh\necho "$GH_CONFIG_DIR $GH_TOKEN" > "$TMPDIR/gh-seen"\nexit 1\n';
+        const request = {
+          ...REQUEST,
+          role: 'intake',
+          station: 1,
+          branch: 'main',
+          feature: '',
+        } as const;
+        await driven(
+          request,
+          async ({ id, home, tmp, hook }) => {
+            await hook('session-start', { hook_event_name: 'SessionStart' });
+            await hook('stop', { hook_event_name: 'Stop' });
+            seen = readFileSync(join(tmp, 'gh-seen'), 'utf8');
+            expect(seen).toBe(`${ghConfigDir(home, id)} ${TOKEN}\n`);
+          },
+          { gh },
+        );
+        expect(seen).not.toBe('');
       },
       SLOW,
     );
