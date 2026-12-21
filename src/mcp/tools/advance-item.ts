@@ -2,7 +2,9 @@
 // to its next `state:`, by writing an `advance_request` event. It never changes a label. Its
 // refusals are a courtesy to the session: the dispatcher derives the pause from the inbox
 // timeline and signed resume records, and the item's state, again before any move.
+import { homedir } from 'node:os';
 import { appendEvent } from '../../events/append.js';
+import { ghConfigDir } from '../../hooks/session.js';
 import { itemStatus } from '../../dispatcher/dispatch.js';
 import { STATION_OF } from '../../dispatcher/transitions.js';
 import { Fields, gh, numberArg, repoArg, type GhOptions } from '../../github/gh.js';
@@ -53,7 +55,8 @@ export const advanceItem: FactoryTool = {
     const to = STATES[STATES.indexOf(fromState) + 1] as State;
     const { item, repo, inbox_issue } = s.record;
 
-    const options = { env: ctx.env };
+    const home = ctx.env.HOME ?? homedir();
+    const options = { env: { ...ctx.env, GH_CONFIG_DIR: ghConfigDir(home, s.session) } };
     const inbox = await labels(repo, inbox_issue, options);
     if (inbox.includes('pause:line')) return refuse('line paused');
     const status = itemStatus(

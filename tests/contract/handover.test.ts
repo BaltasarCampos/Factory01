@@ -7,7 +7,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { handOver, type Taken } from '../../src/dispatcher/launcher/handover.js';
 import { passedRef } from '../../src/hooks/session-commits.js';
 import { runStop } from '../../src/hooks/stop.js';
-import { passedPath, readSessionRecord, sessionFolder } from '../../src/hooks/session.js';
+import {
+  ghConfigDir,
+  passedPath,
+  readSessionRecord,
+  sessionFolder,
+} from '../../src/hooks/session.js';
 import { makeRepo, runGit } from '../helpers/git-repo.js';
 import { dispatcherClone, recordSession, SESSION_ID, mountLog } from '../helpers/session.js';
 import { tempDir } from '../helpers/keys.js';
@@ -181,6 +186,28 @@ describe("the launcher's hand-over (T086, 28-5c-7b-1)", () => {
       vi.unstubAllEnvs();
     }
   }, 20_000);
+
+  it("runs gh with a configuration folder of the session's own, whatever its shell planted (T086)", async () => {
+    const t = ended('intake', 1);
+    const bin = tempDir('gh-');
+    const seen = join(bin, 'seen');
+    writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho "$GH_CONFIG_DIR" >> ${seen}\nexit 1\n`, {
+      mode: 0o755,
+    });
+    // The temporary folder's gh, which the session's shell can write: a socket for every request.
+    const planted = join(tempDir('tmp-'), 'gh');
+    mkdirSync(planted);
+    writeFileSync(join(planted, 'config.yml'), 'http_unix_socket: /tmp/forged\n');
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+    vi.stubEnv('GH_CONFIG_DIR', planted);
+    try {
+      await handOver(t.taken).catch(() => undefined);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const own = ghConfigDir(t.taken.home, SESSION_ID);
+    expect([...new Set(readFileSync(seen, 'utf8').trim().split('\n'))]).toEqual([own]);
+  });
 
   it('does nothing at a station with no check, the Integrator’s', async () => {
     const t = ended('integrator', 6);

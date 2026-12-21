@@ -50,6 +50,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const sessionFolder = (home: string, session: string) =>
   join(home, '.factory', 'sessions', session);
 
+/**
+ * The folder the factory's own `gh` keeps its configuration in during a session. The session's
+ * environment names another, in its temporary folder, which its shell can write: a `config.yml`
+ * there with `http_unix_socket` sends gh's requests, the token included, to a socket of the
+ * session's choosing. No shell or file tool reaches the session's folder (Owner decision
+ * 2026-12-21).
+ */
+export const ghConfigDir = (home: string, session: string) =>
+  join(sessionFolder(home, session), 'gh');
+
 /** The session's own event log, beside its record. */
 export const sessionEvents = (home: string, session: string) =>
   join(sessionFolder(home, session), 'events.jsonl');

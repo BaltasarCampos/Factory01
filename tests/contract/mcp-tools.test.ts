@@ -1,6 +1,7 @@
 // Contract tests for the factory MCP tools (contracts/mcp-tools.md, FR-022, R7): requests and
 // events only, never a label; session facts come from the session's record, never from the
 // clone or the caller.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -253,6 +254,35 @@ describe('advance_item (FR-022, FR-029b)', () => {
     expect(r).toEqual({ isError: false, value: { accepted: false, reason } });
     expect(events(dir)).toEqual([]);
     expect(labelWrites()).toEqual([]);
+  });
+
+  it("reads GitHub with a configuration folder of the session's own, whatever its shell planted", async () => {
+    github('building');
+    const dir = launched();
+    const bin = tempDir('gh-');
+    const seen = join(bin, 'seen');
+    const fake = execFileSync('sh', ['-c', 'command -v gh'], { encoding: 'utf8' }).trim();
+    writeFileSync(
+      join(bin, 'gh'),
+      `#!/bin/sh\necho "$GH_CONFIG_DIR" >> ${seen}\nexec ${fake} "$@"\n`,
+      {
+        mode: 0o755,
+      },
+    );
+    const planted = join(tempDir('tmp-'), 'gh');
+    mkdirSync(planted);
+    writeFileSync(join(planted, 'config.yml'), 'http_unix_socket: /tmp/forged\n');
+    const { call } = await connect(dir, {
+      GH_CONFIG_DIR: planted,
+      PATH: `${bin}:${process.env.PATH ?? ''}`,
+    });
+
+    const r = await call('advance_item', { item: 42, from_state: 'building', evidence: 'x' });
+
+    expect(r.isError).toBe(false);
+    expect([...new Set(readFileSync(seen, 'utf8').trim().split('\n'))]).toEqual([
+      join(folder(dir), 'gh'),
+    ]);
   });
 
   it('a pause on the station the item is already at does not stop the request to leave it', async () => {

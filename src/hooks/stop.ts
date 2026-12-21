@@ -19,6 +19,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { EnvironmentError } from '../cli/env.js';
+import type { GhOptions } from '../github/gh.js';
 import { STATIONS, type Station } from '../model/types.js';
 import { visible } from '../notify/summary.js';
 import { buildStopCheck } from '../stations/checks/build.js';
@@ -42,6 +43,7 @@ import {
   writeRef,
 } from './session-commits.js';
 import {
+  ghConfigDir,
   logBlocked,
   readSessionRecord,
   recordEvent,
@@ -62,9 +64,11 @@ export interface CheckResult {
   waiting?: boolean;
 }
 
+/** `gh` is how a checker runs gh: with the session's own configuration folder (ghConfigDir). */
 export type StationChecker = (
   r: SessionRecord,
   at: () => SessionOutput,
+  gh?: GhOptions,
 ) => CheckResult | Promise<CheckResult>;
 
 /**
@@ -72,9 +76,13 @@ export type StationChecker = (
  * stop. The hook cannot verify the Owner's record, so it checks against tier 1 (no lowering
  * check); the dispatcher checks the confirmed tier before `new → triaged`.
  */
-function intakeStopCheck(r: SessionRecord): CheckResult | Promise<CheckResult> {
+function intakeStopCheck(
+  r: SessionRecord,
+  _at: () => SessionOutput,
+  gh: GhOptions = {},
+): CheckResult | Promise<CheckResult> {
   if (r.item === 0) return { complete: false, missing: ["the session's record names no item"] };
-  return checkIntakeIssue(r.repo, r.item, 1);
+  return checkIntakeIssue(r.repo, r.item, 1, gh);
 }
 
 /**
@@ -83,7 +91,7 @@ function intakeStopCheck(r: SessionRecord): CheckResult | Promise<CheckResult> {
  * the record's role picks Security's report or the review (T168).
  */
 export const CHECKERS: Partial<Record<Station, StationChecker>> = {
-  0: (r, at) => defineStopCheck(r, at()),
+  0: (r, at, gh) => defineStopCheck(r, at(), gh),
   1: intakeStopCheck,
   2: (_r, at) => specStopCheck(at()),
   3: (_r, at) => planStopCheck(at()),
@@ -217,7 +225,10 @@ export async function checkOutput(
   try {
     let result: CheckResult;
     try {
-      result = await checker(record, at);
+      // gh's own environment as before, the process's, with the session's configuration folder.
+      result = await checker(record, at, {
+        env: { ...process.env, GH_CONFIG_DIR: ghConfigDir(home, session) },
+      });
     } catch (err) {
       if (!(err instanceof UnreadableHead)) throw err;
       return `station ${name} output cannot be read: ${err.message}`;

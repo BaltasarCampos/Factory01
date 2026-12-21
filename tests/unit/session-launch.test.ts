@@ -1302,7 +1302,6 @@ describe('LocalLauncher (research R8, R9)', () => {
         () => undefined,
         (err: unknown) => String(err),
       );
-      console.log(ran.dev?.stderr, ran.format?.stderr, ran.types?.stderr.slice(0, 300));
       return { ran, host };
     }
     let launched: ReturnType<typeof hooks> | undefined;
@@ -1336,7 +1335,7 @@ describe('LocalLauncher (research R8, R9)', () => {
     );
 
     it(
-      'log to the session log, which the launcher reads in box/ and appends to',
+      'log to the session log, which the launcher reads in box/',
       async () => {
         expect(await status('log')).toEqual([0]);
         const { events } = (await box()).host as { events: { kind: string; tool?: string }[] };
