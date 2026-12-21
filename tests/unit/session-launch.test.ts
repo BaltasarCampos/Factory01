@@ -1169,6 +1169,8 @@ describe('LocalLauncher (research R8, R9)', () => {
   describe("the hooks in the session's box (T086, 28-5c-7c-2)", () => {
     const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
     type Ran = { status: number | null; stdout: string; stderr: string };
+    /** Real Prettier, tsc and bubblewrap, nested: past Vitest's 5 s, as post-edit-sandbox.test.ts has it. */
+    const SLOW = 120_000;
 
     /**
      * One launch of a Security session, each hook run in its real box by the command the rendered
@@ -1203,37 +1205,82 @@ describe('LocalLauncher (research R8, R9)', () => {
         const open = options.contain ?? [];
         const at = open.indexOf('--remount-ro');
         const contain = [...open.slice(0, at), '--ro-bind', dist, dist, ...open.slice(at)];
-        const inBox = (name: string, input: object): Promise<Ran> => {
-          const stdin = JSON.stringify({ ...base, ...input });
-          return runProcess('sh', ['-c', 'printf %s "$1" | factory hook "$2"', '_', stdin, name], {
+        const inBox = (argv: string[], stdin = ''): Promise<Ran> =>
+          runProcess('sh', ['-c', 'in=$1; shift; printf %s "$in" | "$@"', '_', stdin, ...argv], {
             ...{ cwd: clone, env: { ...options.env, PATH: `${bin}:/usr/bin:/bin` }, group: true },
             contain,
           });
-        };
+        const hook = (name: string, input: object) =>
+          inBox(['factory', 'hook', name], JSON.stringify({ ...base, ...input }));
         const use = (tool: string, input: object, event = 'PreToolUse') => ({
           hook_event_name: event,
           tool_name: tool,
           tool_input: input,
         });
         const report = join(clone, 'specs', '42-add-login', 'reports', 'security.md');
-        ran.earlyGate = await inBox('gate', use('Read', { file_path: report }));
-        ran.start = await inBox('session-start', { hook_event_name: 'SessionStart' });
+        ran.earlyGate = await hook('gate', use('Read', { file_path: report }));
+        ran.start = await hook('session-start', { hook_event_name: 'SessionStart' });
         host.passed = hasPassed(home, id, boxedPassed(home, id));
-        ran.gate = await inBox('gate', use('Read', { file_path: report }));
-        ran.writeOk = await inBox('path-guard', use('Write', { file_path: report }));
-        ran.writeNo = await inBox(
+        ran.gate = await hook('gate', use('Read', { file_path: report }));
+        ran.writeOk = await hook('path-guard', use('Write', { file_path: report }));
+        ran.writeNo = await hook(
           'path-guard',
           use('Write', { file_path: join(clone, 'src', 'x.ts') }),
         );
-        ran.readOk = await inBox('read-guard', use('Read', { file_path: report }));
-        ran.readNo = await inBox(
+        ran.readOk = await hook('read-guard', use('Read', { file_path: report }));
+        ran.readNo = await hook(
           'read-guard',
           use('Read', { file_path: join(home, '.factory', 'claude-token') }),
         );
-        ran.bashOk = await inBox('command-guard', use('Bash', { command: 'semgrep --version' }));
-        ran.bashNo = await inBox('command-guard', use('Bash', { command: 'git push origin main' }));
-        ran.log = await inBox('log', use('Read', { file_path: report }, 'PostToolUse'));
-        ran.compact = await inBox('pre-compact', { hook_event_name: 'PreCompact' });
+        ran.bashOk = await hook('command-guard', use('Bash', { command: 'semgrep --version' }));
+        ran.bashNo = await hook('command-guard', use('Bash', { command: 'git push origin main' }));
+        ran.log = await hook('log', use('Read', { file_path: report }, 'PostToolUse'));
+        ran.compact = await hook('pre-compact', { hook_event_name: 'PreCompact' });
+        // post-edit's own box starts inside the session's, and Prettier and tsc run in it as outside.
+        const modules = join(ROOT, 'node_modules');
+        mkdirSync(join(clone, 'node_modules', '.bin'), { recursive: true });
+        for (const [bin, at] of [
+          ['prettier', 'prettier/bin/prettier.cjs'],
+          ['tsc', 'typescript/bin/tsc'],
+        ] as const)
+          symlinkSync(join(modules, at), join(clone, 'node_modules', '.bin', bin));
+        writeFileSync(
+          join(clone, 'tsconfig.json'),
+          '{"compilerOptions":{"strict":true,"module":"nodenext","types":[]}}',
+        );
+        mkdirSync(join(clone, 'src'), { recursive: true });
+        writeFileSync(join(clone, 'src', 'a.ts'), 'export const a   =  1\n');
+        writeFileSync(join(clone, 'src', 'b.ts'), 'export const b: number = "x";\n');
+        const edit = (file: string) =>
+          hook('post-edit', use('Write', { file_path: join(clone, 'src', file) }, 'PostToolUse'));
+        ran.dev = await inBox(['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', 'true']);
+        ran.format = await edit('a.ts');
+        ran.types = await edit('b.ts');
+        host.formatted = readFileSync(join(clone, 'src', 'a.ts'), 'utf8');
+        // The factory's MCP server, as mcp.json starts it: it lists its tools and logs an event.
+        const mcp = JSON.parse(
+          readFileSync(args[args.indexOf('--mcp-config') + 1] ?? '', 'utf8'),
+        ) as {
+          mcpServers: { factory: { command: string; args: string[] } };
+        };
+        const { command, args: rest } = mcp.mcpServers.factory;
+        const rpc = (id: number, method: string, params: object = {}) =>
+          JSON.stringify({ jsonrpc: '2.0', id, method, params });
+        const start = {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'row', version: '1' },
+        };
+        const call = {
+          name: 'log_event',
+          arguments: { item: 42, kind: 'tool_call', tool: 'Bash' },
+        };
+        const input = [
+          rpc(1, 'initialize', start),
+          rpc(2, 'tools/list'),
+          rpc(3, 'tools/call', call),
+        ];
+        ran.mcp = await inBox([command, ...rest], `${input.join('\n')}\n`);
         const log = readEvents(boxedEvents(home, id), id);
         host.events = 'events' in log ? log.events : log;
         host.links = statSync(boxedEvents(home, id)).nlink;
@@ -1255,6 +1302,7 @@ describe('LocalLauncher (research R8, R9)', () => {
         () => undefined,
         (err: unknown) => String(err),
       );
+      console.log(ran.dev?.stderr, ran.format?.stderr, ran.types?.stderr.slice(0, 300));
       return { ran, host };
     }
     let launched: ReturnType<typeof hooks> | undefined;
@@ -1265,31 +1313,84 @@ describe('LocalLauncher (research R8, R9)', () => {
     };
     const refused = (name: string) => box().then(({ ran }) => ran[name]?.stderr ?? '');
 
-    it('start the session: the check passes, and its record lies in box/ for the launcher', async () => {
-      expect(await status('earlyGate', 'start', 'gate')).toEqual([2, 0, 0]);
-      expect((await box()).host).toMatchObject({ passed: true, failed: undefined, links: 1 });
-    });
+    it(
+      'start the session: the check passes, and its record lies in box/ for the launcher',
+      async () => {
+        expect(await status('earlyGate', 'start', 'gate')).toEqual([2, 0, 0]);
+        expect((await box()).host).toMatchObject({ passed: true, failed: undefined, links: 1 });
+      },
+      SLOW,
+    );
 
-    it('guard Write, Read and Bash as they do outside: the allowed pass and the refused exit 2', async () => {
-      expect(await status('writeOk', 'writeNo', 'readOk', 'readNo', 'bashOk', 'bashNo')).toEqual([
-        0, 2, 0, 2, 0, 2,
-      ]);
-      expect(await refused('writeNo')).toContain('path-guard');
-      expect(await refused('readNo')).toContain('read-guard');
-      expect(await refused('bashNo')).toContain('command-guard');
-    });
+    it(
+      'guard Write, Read and Bash as they do outside: the allowed pass and the refused exit 2',
+      async () => {
+        expect(await status('writeOk', 'writeNo', 'readOk', 'readNo', 'bashOk', 'bashNo')).toEqual([
+          0, 2, 0, 2, 0, 2,
+        ]);
+        expect(await refused('writeNo')).toContain('path-guard');
+        expect(await refused('readNo')).toContain('read-guard');
+        expect(await refused('bashNo')).toContain('command-guard');
+      },
+      SLOW,
+    );
 
-    it('log to the session log, which the launcher reads in box/ and appends to', async () => {
-      expect(await status('log')).toEqual([0]);
-      const { events } = (await box()).host as { events: { kind: string; tool?: string }[] };
-      expect(events.filter((e) => e.kind === 'tool_call').map((e) => e.tool)).toEqual(['Read']);
-      expect(events.filter((e) => e.kind === 'blocked')).toHaveLength(5);
-    });
+    it(
+      'log to the session log, which the launcher reads in box/ and appends to',
+      async () => {
+        expect(await status('log')).toEqual([0]);
+        const { events } = (await box()).host as { events: { kind: string; tool?: string }[] };
+        // The log hook's line and the MCP server's.
+        expect(events.filter((e) => e.kind === 'tool_call').map((e) => e.tool)).toEqual([
+          'Read',
+          'Bash',
+        ]);
+        expect(events.filter((e) => e.kind === 'blocked')).toHaveLength(5);
+      },
+      SLOW,
+    );
 
-    it('block a compaction, and say why in the log', async () => {
-      expect(await status('compact')).toEqual([2]);
-      expect(await refused('compact')).toContain('pre-compact');
-    });
+    it(
+      'format and type-check in post-edit, whose own box starts inside the session’s',
+      async () => {
+        expect(await status('dev', 'format', 'types')).toEqual([0, 0, 2]);
+        expect((await box()).host.formatted).toBe('export const a = 1;\n');
+        expect(await refused('types')).toContain('TS2322');
+      },
+      SLOW,
+    );
+
+    it(
+      'start the factory MCP server, which lists its tools; its event is in the session’s log above',
+      async () => {
+        const { ran } = await box();
+        expect(ran.mcp?.status).toBe(0);
+        expect(ran.mcp?.stdout).toMatch(/"name":"log_event"/);
+      },
+      SLOW,
+    );
+
+    it(
+      "runs the launch's nested probe with the real bubblewrap, in the box that is spawned",
+      async () => {
+        const t = setup({
+          stubs: false,
+          path: () => `${standIns('socat', 'gh')}:${launchFolder()}:/usr/bin:/bin`,
+        });
+        await t.launch(REQUEST);
+        expect(t.sessions()).toHaveLength(1);
+      },
+      SLOW,
+    );
+
+    it(
+      'block a compaction, and say why in the log',
+      async () => {
+        expect(await status('compact')).toEqual([2]);
+        expect(await refused('compact')).toContain('pre-compact');
+      },
+      SLOW,
+    );
   });
 
   it("refuses a launch, counting nothing, when Claude Code's sandbox cannot start inside the factory's bubblewrap (T061)", async () => {
