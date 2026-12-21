@@ -61,7 +61,14 @@ import { testBox } from '../helpers/box.js';
 import { mountLog } from '../helpers/session.js';
 import { roleVersion } from '../../src/events/schema.js';
 import { runPreCompact } from '../../src/hooks/pre-compact.js';
-import { logBlocked, readSessionRecord } from '../../src/hooks/session.js';
+import { readEvents } from '../../src/hooks/session-log.js';
+import {
+  boxedEvents,
+  boxedPassed,
+  hasPassed,
+  logBlocked,
+  readSessionRecord,
+} from '../../src/hooks/session.js';
 import { DEFINE_BRANCH } from '../../src/install/project.js';
 import { MCP_JSON } from '../../src/install/render.js';
 import { alertFile } from '../../src/notify/alert-record.js';
@@ -150,8 +157,13 @@ function fakeRunner(
   /** What `bash -lc` and `bash -ic` list as their functions and aliases. */
   shells: Record<string, string> = {},
 ) {
-  const calls: { program: string; args: readonly string[]; cwd: string; env: NodeJS.ProcessEnv }[] =
-    [];
+  const calls: {
+    program: string;
+    args: readonly string[];
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    contain?: readonly string[];
+  }[] = [];
   const run: Runner = (program, args, options) => {
     calls.push({ program, args, ...options });
     if (args[0] === '--version')
@@ -843,6 +855,8 @@ describe('LocalLauncher (research R8, R9)', () => {
       readFileSync(launched.settings, 'utf8'),
     );
     expect(readFileSync(shape.files.mcp, 'utf8')).toBe(readFileSync(launched.mcp, 'utf8'));
+    // The box's arguments too, record included, but for the session's own folders.
+    expect(shape.contain.map(swap)).toEqual(launch?.contain);
     // It writes no record and starts nothing.
     expect(existsSync(shape.files.record)).toBe(false);
     expect(t.sessions()).toHaveLength(1);
@@ -951,7 +965,8 @@ describe('LocalLauncher (research R8, R9)', () => {
           claudeJson: ['append', join(home, '.claude.json')],
           claudeFolder: ['append', join(home, '.claude', '.credentials.json')],
           cloneRead: ['read', join(project, '.git', 'HEAD')],
-          cloneFile: ['create', join(project, 'planted')],
+          // Untracked in the factory's clone, the Owner's own working tree: not shown at all.
+          untracked: ['read', plant(join(project, '.env'), 'TOKEN=secret\n')],
           cloneRef: ['create', join(project, '.git', 'refs', 'heads', 'planted')],
           cloneConfig: ['openw', join(project, '.git', 'config')],
           ...Object.fromEntries(
@@ -964,6 +979,11 @@ describe('LocalLauncher (research R8, R9)', () => {
           homeSocket: ['connect', await listen(home)],
           tmpSocket: ['connect', await listen(realpathSync(tempDir()))],
           varTmpSocket: ['connect', await listen(shared)],
+          // Every folder the box shows empty is read-only, home and the shared ones alike.
+          homeWrite: ['create', join(home, 'planted')],
+          tmpWrite: ['create', '/tmp/factory-box-planted'],
+          varTmpWrite: ['create', '/var/tmp/factory-box-planted'],
+          runWrite: ['create', '/run/factory-box-planted'],
           run: ['list', '/run'],
           mnt: ['list', '/mnt'],
           dev: ['list', '/dev'],
@@ -1039,10 +1059,12 @@ describe('LocalLauncher (research R8, R9)', () => {
       expect([host.claudeJson, host.credentials]).toEqual(['# marker\n', '# marker\n']);
     });
 
-    it("shows the factory's own clone, read-only", async () => {
+    it("shows the factory's clone's git folder alone, read-only", async () => {
       expect((await answers('cloneRead'))[0]).toMatch(/^ref: /);
-      const writes = ['cloneFile', 'cloneRef', 'cloneConfig'];
+      const writes = ['cloneRef', 'cloneConfig'];
       expect(await answers(...writes)).toEqual(each(writes, 'EROFS'));
+      // The rest of that clone is the Owner's working tree; an untracked .env there is not shown.
+      expect(await answers('untracked')).toEqual(['ENOENT']);
     });
 
     it("lets the session write none of the launcher's files, existing or not", async () => {
@@ -1057,6 +1079,11 @@ describe('LocalLauncher (research R8, R9)', () => {
     it('reaches no unix socket under home, /tmp or /var/tmp', async () => {
       const sockets = ['homeSocket', 'tmpSocket', 'varTmpSocket'];
       expect(await answers(...sockets)).toEqual(each(sockets, 'ENOENT'));
+    });
+
+    it('shows every hidden folder read-only', async () => {
+      const writes = ['homeWrite', 'tmpWrite', 'varTmpWrite', 'runWrite'];
+      expect(await answers(...writes)).toEqual(each(writes, 'EROFS'));
     });
 
     it("shows /run and /mnt empty but for the path to the host's resolver, and a /dev of its own", async () => {
@@ -1139,6 +1166,233 @@ describe('LocalLauncher (research R8, R9)', () => {
     );
   });
 
+  describe("the hooks in the session's box (T086, 28-5c-7c-2)", () => {
+    const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
+    type Ran = { status: number | null; stdout: string; stderr: string };
+    /** Real Prettier, tsc and bubblewrap, nested: past Vitest's 5 s, as post-edit-sandbox.test.ts has it. */
+    const SLOW = 120_000;
+
+    /**
+     * One launch of a Security session, each hook run in its real box by the command the rendered
+     * settings carry, with the environment claude gets and the input claude sends. The CLI is the
+     * built one, `dist/`, which CI builds first and `npm run build` makes here.
+     */
+    async function hooks() {
+      const dist = join(ROOT, 'dist');
+      const main = join(dist, 'cli', 'main.js');
+      if (
+        !existsSync(main) ||
+        readdirSync(join(ROOT, 'src'), { recursive: true }).some(
+          (file) => statSync(join(ROOT, 'src', String(file))).mtimeMs > statSync(main).mtimeMs,
+        )
+      )
+        throw new Error('dist/ is missing or older than src/: run npm run build first');
+      let bin = '';
+      const ran: Record<string, Ran> = {};
+      const host: Record<string, unknown> = {};
+      const run: Runner = async (program, args, options) => {
+        if (args[0] !== '-p') return fakeRunner().run(program, args, options);
+        const id = basename(dirname(args[args.indexOf('--settings') + 1] ?? ''));
+        const home = realpathSync(t.home);
+        const clone = options.cwd;
+        const base = {
+          session_id: id,
+          cwd: clone,
+          agent_type: 'security',
+          permission_mode: 'dontAsk',
+        };
+        // Production's box shows the folder the factory runs from, dist/; the tests run from src/.
+        const open = options.contain ?? [];
+        const at = open.indexOf('--remount-ro');
+        const contain = [...open.slice(0, at), '--ro-bind', dist, dist, ...open.slice(at)];
+        const inBox = (argv: string[], stdin = ''): Promise<Ran> =>
+          runProcess('sh', ['-c', 'in=$1; shift; printf %s "$in" | "$@"', '_', stdin, ...argv], {
+            ...{ cwd: clone, env: { ...options.env, PATH: `${bin}:/usr/bin:/bin` }, group: true },
+            contain,
+          });
+        const hook = (name: string, input: object) =>
+          inBox(['factory', 'hook', name], JSON.stringify({ ...base, ...input }));
+        const use = (tool: string, input: object, event = 'PreToolUse') => ({
+          hook_event_name: event,
+          tool_name: tool,
+          tool_input: input,
+        });
+        const report = join(clone, 'specs', '42-add-login', 'reports', 'security.md');
+        ran.earlyGate = await hook('gate', use('Read', { file_path: report }));
+        ran.start = await hook('session-start', { hook_event_name: 'SessionStart' });
+        host.passed = hasPassed(home, id, boxedPassed(home, id));
+        ran.gate = await hook('gate', use('Read', { file_path: report }));
+        ran.writeOk = await hook('path-guard', use('Write', { file_path: report }));
+        ran.writeNo = await hook(
+          'path-guard',
+          use('Write', { file_path: join(clone, 'src', 'x.ts') }),
+        );
+        ran.readOk = await hook('read-guard', use('Read', { file_path: report }));
+        ran.readNo = await hook(
+          'read-guard',
+          use('Read', { file_path: join(home, '.factory', 'claude-token') }),
+        );
+        ran.bashOk = await hook('command-guard', use('Bash', { command: 'semgrep --version' }));
+        ran.bashNo = await hook('command-guard', use('Bash', { command: 'git push origin main' }));
+        ran.log = await hook('log', use('Read', { file_path: report }, 'PostToolUse'));
+        ran.compact = await hook('pre-compact', { hook_event_name: 'PreCompact' });
+        // post-edit's own box starts inside the session's, and Prettier and tsc run in it as outside.
+        const modules = join(ROOT, 'node_modules');
+        mkdirSync(join(clone, 'node_modules', '.bin'), { recursive: true });
+        for (const [bin, at] of [
+          ['prettier', 'prettier/bin/prettier.cjs'],
+          ['tsc', 'typescript/bin/tsc'],
+        ] as const)
+          symlinkSync(join(modules, at), join(clone, 'node_modules', '.bin', bin));
+        writeFileSync(
+          join(clone, 'tsconfig.json'),
+          '{"compilerOptions":{"strict":true,"module":"nodenext","types":[]}}',
+        );
+        mkdirSync(join(clone, 'src'), { recursive: true });
+        writeFileSync(join(clone, 'src', 'a.ts'), 'export const a   =  1\n');
+        writeFileSync(join(clone, 'src', 'b.ts'), 'export const b: number = "x";\n');
+        const edit = (file: string) =>
+          hook('post-edit', use('Write', { file_path: join(clone, 'src', file) }, 'PostToolUse'));
+        ran.dev = await inBox(['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', 'true']);
+        ran.format = await edit('a.ts');
+        ran.types = await edit('b.ts');
+        host.formatted = readFileSync(join(clone, 'src', 'a.ts'), 'utf8');
+        // The factory's MCP server, as mcp.json starts it: it lists its tools and logs an event.
+        const mcp = JSON.parse(
+          readFileSync(args[args.indexOf('--mcp-config') + 1] ?? '', 'utf8'),
+        ) as {
+          mcpServers: { factory: { command: string; args: string[] } };
+        };
+        const { command, args: rest } = mcp.mcpServers.factory;
+        const rpc = (id: number, method: string, params: object = {}) =>
+          JSON.stringify({ jsonrpc: '2.0', id, method, params });
+        const start = {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'row', version: '1' },
+        };
+        const call = {
+          name: 'log_event',
+          arguments: { item: 42, kind: 'tool_call', tool: 'Bash' },
+        };
+        const input = [
+          rpc(1, 'initialize', start),
+          rpc(2, 'tools/list'),
+          rpc(3, 'tools/call', call),
+        ];
+        ran.mcp = await inBox([command, ...rest], `${input.join('\n')}\n`);
+        const log = readEvents(boxedEvents(home, id), id);
+        host.events = 'events' in log ? log.events : log;
+        host.links = statSync(boxedEvents(home, id)).nlink;
+        return fakeRunner().run(program, args, options);
+      };
+      const t = setup({
+        run,
+        path: (home) => {
+          const shim = join(realpathSync(home), 'factory-bin');
+          mkdirSync(shim);
+          writeFileSync(join(shim, 'factory'), `#!/bin/sh\nexec node ${main} "$@"\n`, {
+            mode: 0o755,
+          });
+          bin = `${shim}:${standIns('gh', 'semgrep', 'gitleaks')}:${launchFolder()}`;
+          return bin;
+        },
+      });
+      host.failed = await t.launch({ ...REQUEST, role: 'security', station: 5 }).then(
+        () => undefined,
+        (err: unknown) => String(err),
+      );
+      console.log(ran.dev?.stderr, ran.format?.stderr, ran.types?.stderr.slice(0, 300));
+      return { ran, host };
+    }
+    let launched: ReturnType<typeof hooks> | undefined;
+    const box = () => (launched ??= hooks());
+    const status = async (...names: string[]) => {
+      const { ran } = await box();
+      return names.map((name) => ran[name]?.status);
+    };
+    const refused = (name: string) => box().then(({ ran }) => ran[name]?.stderr ?? '');
+
+    it(
+      'start the session: the check passes, and its record lies in box/ for the launcher',
+      async () => {
+        expect(await status('earlyGate', 'start', 'gate')).toEqual([2, 0, 0]);
+        expect((await box()).host).toMatchObject({ passed: true, failed: undefined, links: 1 });
+      },
+      SLOW,
+    );
+
+    it(
+      'guard Write, Read and Bash as they do outside: the allowed pass and the refused exit 2',
+      async () => {
+        expect(await status('writeOk', 'writeNo', 'readOk', 'readNo', 'bashOk', 'bashNo')).toEqual([
+          0, 2, 0, 2, 0, 2,
+        ]);
+        expect(await refused('writeNo')).toContain('path-guard');
+        expect(await refused('readNo')).toContain('read-guard');
+        expect(await refused('bashNo')).toContain('command-guard');
+      },
+      SLOW,
+    );
+
+    it(
+      'log to the session log, which the launcher reads in box/ and appends to',
+      async () => {
+        expect(await status('log')).toEqual([0]);
+        const { events } = (await box()).host as { events: { kind: string; tool?: string }[] };
+        // The log hook's line and the MCP server's.
+        expect(events.filter((e) => e.kind === 'tool_call').map((e) => e.tool)).toEqual([
+          'Read',
+          'Bash',
+        ]);
+        expect(events.filter((e) => e.kind === 'blocked')).toHaveLength(5);
+      },
+      SLOW,
+    );
+
+    it(
+      'format and type-check in post-edit, whose own box starts inside the session’s',
+      async () => {
+        expect(await status('dev', 'format', 'types')).toEqual([0, 0, 2]);
+        expect((await box()).host.formatted).toBe('export const a = 1;\n');
+        expect(await refused('types')).toContain('TS2322');
+      },
+      SLOW,
+    );
+
+    it(
+      'start the factory MCP server, which lists its tools; its event is in the session’s log above',
+      async () => {
+        const { ran } = await box();
+        expect(ran.mcp?.status).toBe(0);
+        expect(ran.mcp?.stdout).toMatch(/"name":"log_event"/);
+      },
+      SLOW,
+    );
+
+    it(
+      "runs the launch's nested probe with the real bubblewrap, in the box that is spawned",
+      async () => {
+        const t = setup({
+          stubs: false,
+          path: () => `${standIns('socat', 'gh')}:${launchFolder()}:/usr/bin:/bin`,
+        });
+        await t.launch(REQUEST);
+        expect(t.sessions()).toHaveLength(1);
+      },
+      SLOW,
+    );
+
+    it(
+      'block a compaction, and say why in the log',
+      async () => {
+        expect(await status('compact')).toEqual([2]);
+        expect(await refused('compact')).toContain('pre-compact');
+      },
+      SLOW,
+    );
+  });
+
   it("refuses a launch, counting nothing, when Claude Code's sandbox cannot start inside the factory's bubblewrap (T061)", async () => {
     const heard: string[] = [];
     const t = setup({
@@ -1209,7 +1463,7 @@ describe('LocalLauncher (research R8, R9)', () => {
     const tmp = env.TMPDIR ?? '';
     expect(Object.keys(env).sort()).toEqual(
       ['CLAUDE_CODE_TMPDIR', 'FACTORY_ITEM', 'FACTORY_ROLE', 'FACTORY_SESSION', 'FACTORY_STATION']
-        .concat(['HOME', 'LANG', 'PATH', 'TERM', 'TMPDIR', 'npm_config_cache'])
+        .concat(['HOME', 'LANG', 'PATH', 'TERM', 'TMPDIR', 'npm_config_cache', 'GH_CONFIG_DIR'])
         .concat(['npm_config_yes', 'npm_config_ignore_scripts'])
         .concat(['CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR', 'BASH_MAX_TIMEOUT_MS'])
         .concat(['CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'CLAUDE_CODE_DISABLE_CRON', 'DISABLE_UPDATES'])
@@ -1235,6 +1489,8 @@ describe('LocalLauncher (research R8, R9)', () => {
     expect(env.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR).toBe('1');
     expect(tmp).toMatch(/^\/tmp\/factory-42-/);
     expect(env).toMatchObject({ CLAUDE_CODE_TMPDIR: tmp, npm_config_cache: join(tmp, 'npm') });
+    // gh's state is in the session's temporary folder too, never in home, which the box shows read-only.
+    expect(env.GH_CONFIG_DIR).toBe(join(tmp, 'gh'));
     // No npm script runs in a session and npx installs nothing (T061).
     expect(env).toMatchObject({ npm_config_yes: 'false', npm_config_ignore_scripts: 'true' });
     // git's identity in the clone's own config, so the Owner's global config never reaches it.

@@ -2230,7 +2230,8 @@ export class LocalLauncher implements LocalSessionLauncher {
       this.writeSettings(request, files, { clone, tmp, tests: this.testFiles(clone), folders });
       const { caps } = factoryPolicy().roles[request.role];
       const argv = localInvocation(request, files, model, caps.turns);
-      const read = [files.settings, files.mcp];
+      // The record too, as launch() binds it: the kit writes it before the spawn.
+      const read = [files.record, files.settings, files.mcp];
       const project = realpathSync(request.project);
       const contain = this.box(request.role, files, read, { clone, project, tmp, folders });
       return { files, tmp, env, argv, contain };
@@ -2279,6 +2280,8 @@ export class LocalLauncher implements LocalSessionLauncher {
       GIT_CONFIG_VALUE_1: 'false',
       // Home is unreadable to sandboxed shells (T183): their temporary files and npm's cache here.
       ...{ TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, npm_config_cache: join(tmp, 'npm') },
+      // gh's own state, in the same folder, so it writes nothing to home, which the box shows read-only.
+      GH_CONFIG_DIR: join(tmp, 'gh'),
       // No script runs and npx installs nothing; the command guard refuses the flags that beat these.
       ...{ npm_config_yes: 'false', npm_config_ignore_scripts: 'true' },
     };
