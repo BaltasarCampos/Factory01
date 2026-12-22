@@ -61,6 +61,7 @@ import { testBox } from '../helpers/box.js';
 import { mountLog } from '../helpers/session.js';
 import { roleVersion } from '../../src/events/schema.js';
 import { runPreCompact } from '../../src/hooks/pre-compact.js';
+import { DNS_FORWARD } from '../../src/ci/network.js';
 import { passedRef } from '../../src/hooks/session-commits.js';
 import { readEvents } from '../../src/hooks/session-log.js';
 import {
@@ -244,6 +245,8 @@ function setup(
     handover?: Handover | null;
     /** The Owner's home, a folder of the test's own; default a fresh `homeDir()`. */
     home?: string;
+    /** Whether claude's box gets pasta's network, which a stand-in bwrap cannot give; default no. */
+    net?: boolean;
   } = {},
 ) {
   const repo = makeRepo({ files: { '.factory/config': CONFIG, ...GUARDED } });
@@ -290,6 +293,7 @@ function setup(
       : { handover: options.handover ?? (() => Promise.resolve(undefined)) }),
     // Nothing above the test's own home, such as the repository's CLAUDE.md, decides a row.
     ...(options.walkToRoot === true ? {} : { memoryStop: home }),
+    net: options.net ?? false,
   });
   const owner = () => [
     repo.git(['rev-parse', '--abbrev-ref', 'HEAD']),
@@ -866,7 +870,7 @@ describe('LocalLauncher (research R8, R9)', () => {
 
   it("starts claude alone in the factory's bubblewrap, in a PID namespace of its own (T061)", async () => {
     const run = vi.fn(fakeRunner().run);
-    const t = setup({ run });
+    const t = setup({ run, net: true });
     await t.launch(REQUEST);
     const contained = run.mock.calls.filter(([, , options]) => options.contain !== undefined);
     expect(contained.map(([program, args]) => [program, args[0]])).toEqual([['claude', '-p']]);
@@ -875,6 +879,8 @@ describe('LocalLauncher (research R8, R9)', () => {
     // Detached, with no --new-session: no controlling terminal, and claude stays in the group.
     expect(contain).not.toContain('--new-session');
     expect(contained[0]?.[2].group).toBe(true);
+    // With pasta's network, which the box's own network namespace needs (28-5c-7d-1).
+    expect(contained[0]?.[2].net).toBe(true);
     // T125's kit runs what the launcher runs.
     const clone = work(t.home, '42-add-login');
     const shape = t.launcher.sessionShape({ project: t.repo.path, ...REQUEST }, clone, 'sonnet');
@@ -1130,7 +1136,7 @@ describe('LocalLauncher (research R8, R9)', () => {
       const writes = ['clone', 'tmp', 'config', 'log'];
       expect(await answers(...writes)).toEqual(each(writes, 'written'));
       expect((await box()).host.log).toBe('planted');
-      expect((await answers('dns'))[0]).not.toMatch(/^E[A-Z]+$/);
+      expect((await answers('dns'))[0]).toBe(`nameserver ${DNS_FORWARD}\n`);
     });
 
     it('spawns claude detached, in a session of its own, with stdin ignored', async () => {
@@ -1146,14 +1152,19 @@ describe('LocalLauncher (research R8, R9)', () => {
       expect(seen).toEqual(['true', '/dev/null']);
     });
 
-    it('binds the resolver where it links into a hidden folder', () => {
+    it("binds the box's own resolver file where the host's links into a hidden folder", () => {
       const t = testBox();
       const resolver = join(t.tmp, 'stub-resolv.conf');
       writeFileSync(resolver, 'nameserver 127.0.0.53\n');
       const link = join(t.home, 'resolv.conf');
       symlinkSync(resolver, link);
-      const args = boxArgs({ ...t, resolv: link });
-      expect(args.join(' ')).toContain(`--ro-bind ${resolver} ${resolver}`);
+      const dns = join(t.home, 'own-resolv.conf');
+      writeFileSync(dns, `nameserver ${DNS_FORWARD}\n`);
+      // The stub on 127.0.0.53 would be the box itself in its own network: never bound.
+      const args = boxArgs({ ...t, resolv: link, dns }).join(' ');
+      expect(args).toContain(`--ro-bind ${dns} ${resolver}`);
+      expect(args).not.toContain(`--ro-bind ${resolver} ${resolver}`);
+      expect(args).toContain('--unshare-net');
     });
 
     it.each(['.ssh', '.config', '.factory/tokens'])(
@@ -1227,7 +1238,7 @@ describe('LocalLauncher (research R8, R9)', () => {
         const inBox = (argv: string[], stdin = ''): Promise<Ran> =>
           runProcess('sh', ['-c', 'in=$1; shift; printf %s "$in" | "$@"', '_', stdin, ...argv], {
             ...{ cwd: clone, env: { ...spawned.env, PATH: `${bin}:/usr/bin:/bin` }, group: true },
-            contain,
+            ...{ contain, net: true },
           });
         const hook = (name: string, input: object) =>
           inBox(['factory', 'hook', name], JSON.stringify({ ...base, ...input }));

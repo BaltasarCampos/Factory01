@@ -28,7 +28,7 @@ const READY_MS = 10_000;
  * end of file releases too: if the helper dies, the gate reads nothing and the command never
  * starts. Fds 3 and 4 are closed before the command runs.
  */
-const GATE = [
+export const GATE = [
   '/bin/sh',
   '-c',
   'IFS= read -r go <&4 && [ "$go" = go ] || exit 125; exec 3<&- 4<&-; exec "$@"',

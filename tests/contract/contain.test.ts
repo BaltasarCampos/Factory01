@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { groupRecord, sessionRunning } from '../../src/dispatcher/launcher/local.js';
 import { testBox } from '../helpers/box.js';
+import { notedPasta } from '../helpers/pasta.js';
 import { tempDir } from '../helpers/keys.js';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
@@ -160,5 +161,69 @@ describe("a session's claude in a PID namespace of its own (T061)", { timeout: 6
       { timeout: 5_000 },
     );
     expect(sessionRunning(home, id)).toBeUndefined();
+  });
+
+  describe("with pasta's network (28-5c-7d-1)", () => {
+    /** The pasta the factory side `parent` started, if it still runs. */
+    const pastaOf = (parent: number) =>
+      readdirSync('/proc')
+        .filter((name) => /^\d+$/.test(name))
+        .filter((pid) => {
+          try {
+            const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+            const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+            return (
+              ppid === parent && readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('pasta')
+            );
+          } catch {
+            return false;
+          }
+        });
+
+    /** A factory side with the network, once pasta runs. */
+    async function networked(path = PATH) {
+      const id = randomUUID();
+      const vite = join(ROOT, 'node_modules', 'vite-node', 'vite-node.mjs');
+      const helper = join(ROOT, 'tests', 'helpers', 'contained.ts');
+      const factory = spawn(process.execPath, [vite, '--root', ROOT, helper], {
+        env: {
+          PATH: path,
+          SCRIPT: 'sleep 300',
+          SESSION: id,
+          NET: '1',
+          BOX: JSON.stringify(testBox().args),
+        },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      cleanup(id, factory);
+      await vi.waitFor(
+        () => {
+          expect(pastaOf(factory.pid ?? 0)).toHaveLength(1);
+        },
+        { timeout: 20_000 },
+      );
+      return factory;
+    }
+
+    it('stops pasta and removes its folder when the factory side is signalled', async () => {
+      const pasta = notedPasta();
+      const factory = await networked(`${pasta.bin}:${PATH}`);
+      await vi.waitFor(() => {
+        expect(pasta.folder()).not.toBe('');
+      });
+      const exited = new Promise<number | null>((resolve) => factory.on('exit', resolve));
+      factory.kill('SIGTERM');
+      expect(await exited).toBe(143);
+      expect(existsSync(pasta.folder())).toBe(false);
+    });
+
+    it('leaves no pasta when the factory side is SIGKILLed: it dies with its parent', async () => {
+      const factory = await networked();
+      const [pasta] = pastaOf(factory.pid ?? 0);
+      factory.kill('SIGKILL');
+      await vi.waitFor(() => {
+        expect(existsSync(`/proc/${pasta ?? ''}`)).toBe(false);
+      });
+    });
   });
 });
