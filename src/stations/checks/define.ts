@@ -283,12 +283,16 @@ export async function checkDefine(input: DefineCheck): Promise<DefineResult> {
  * The stop hook's check: a Define session may stop when done or waiting for answers. It reads the
  * session's head in the factory's own clone, and the repository from the session's record.
  */
-export async function defineStopCheck(r: SessionRecord, at: SessionOutput): Promise<CheckResult> {
+export async function defineStopCheck(
+  r: SessionRecord,
+  at: SessionOutput,
+  gh: GhOptions = {},
+): Promise<CheckResult> {
   if (r.branch !== DEFINE_BRANCH)
     return { complete: false, missing: [`not on ${DEFINE_BRANCH} (on ${r.branch})`] };
   const result = await checkDefine({
     ...{ workdir: at.repo, ref: at.commit, repo: r.repo },
-    answersSignedBy: 'as-committed',
+    ...{ answersSignedBy: 'as-committed' as const, gh },
   });
   return result.waiting ? { complete: true } : result;
 }

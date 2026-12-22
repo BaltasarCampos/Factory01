@@ -86,6 +86,8 @@ import type { SessionRecord } from '../../hooks/session.js';
 import { readEvents } from '../../hooks/session-log.js';
 import { handOver, type Handover } from './handover.js';
 import { boxArgs } from './box.js';
+import { DNS_FORWARD } from '../../ci/network.js';
+import { attachPasta, GATED, type Attached } from './net.js';
 import { claudeLogin, loginRefused, refuseLogin } from './login.js';
 import {
   LaunchRefused,
@@ -119,6 +121,8 @@ export type Runner = (
     started?: (pid: number) => void;
     /** Bubblewrap's arguments to run the program inside, as a session's claude runs (box.ts). */
     contain?: readonly string[];
+    /** With `contain`: pasta gives the box's own network namespace its network (net.ts). */
+    net?: boolean;
   },
 ) => Promise<{
   status: number | null;
@@ -217,7 +221,7 @@ const HEARTBEAT = 60_000;
  */
 export const runProcess: Runner = (program, args, options) =>
   new Promise((resolve, reject) => {
-    const { timeout, group, silence, line, chunk: heard, contain, ...spawned } = options;
+    const { timeout, group, silence, line, chunk: heard, contain, net, ...spawned } = options;
     const grouped = timeout !== undefined || group === true;
     let stdout = '';
     let stderr = '';
@@ -243,8 +247,10 @@ export const runProcess: Runner = (program, args, options) =>
         // It has already ended.
       }
     };
+    let attached: Attached | undefined;
     const stopGroup = () => {
       signalGroup('SIGKILL');
+      attached?.stop();
     };
     let ending: number | undefined;
     const handlers = (Object.keys(SIGNALS) as (keyof typeof SIGNALS)[]).map((signal) => {
@@ -277,11 +283,16 @@ export const runProcess: Runner = (program, args, options) =>
     }
     const child = (() => {
       try {
+        // With the network, bwrap reports its child on fd 3 and the command waits at the gate.
+        const boxed = net === true ? [...(contain ?? []).slice(0, -1), ...GATED] : contain;
         const argv =
-          contain === undefined ? [program, ...args] : ['bwrap', ...contain, program, ...args];
+          boxed === undefined ? [program, ...args] : ['bwrap', ...boxed, program, ...args];
         return spawn(argv[0] ?? program, argv.slice(1), {
           ...spawned,
-          stdio: ['ignore', 'pipe', 'pipe'],
+          // fds 3 and 4, bwrap's info and the gate, are no streams of the run's own.
+          stdio: (net === true
+            ? ['ignore', 'pipe', 'pipe', 'pipe', 'pipe']
+            : ['ignore', 'pipe', 'pipe']) as ['ignore', 'pipe', 'pipe'],
           detached: grouped,
         });
       } catch (error) {
@@ -308,6 +319,17 @@ export const runProcess: Runner = (program, args, options) =>
     }
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
+    if (net === true) {
+      // bwrap closes its ends when it exits; that is no error of ours.
+      for (const fd of [3, 4])
+        (child.stdio[fd] as NodeJS.EventEmitter).on('error', () => undefined);
+      attached = attachPasta(child);
+      attached.ready.catch((error: unknown) => {
+        if (settled) return;
+        close();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      });
+    }
     const take = (text: string) => {
       if (line?.(text) !== undefined) settle(null);
     };
@@ -1402,6 +1424,8 @@ export interface LocalOptions {
    * `defaultLaunchers` is tested to leave it unset.
    */
   memoryStop?: string;
+  /** Whether claude's box gets pasta's network; default yes. Tests with a stand-in bwrap say no. */
+  net?: boolean;
   /** The hand-over after a session, in place of the real one. */
   handover?: Handover;
 }
@@ -1860,7 +1884,7 @@ export class LocalLauncher implements LocalSessionLauncher {
             result = await this.run('claude', invocation, {
               // The token is claude's alone: no check before the spawn runs with it.
               env: { ...env, CLAUDE_CODE_OAUTH_TOKEN: login.token },
-              ...{ cwd, group: true, line: live.line, contain },
+              ...{ cwd, group: true, line: live.line, contain, net: this.options.net ?? true },
               chunk: () => {
                 live.silence = Math.max(live.silence, Date.now() - heard);
                 heard = Date.now();
@@ -2192,8 +2216,11 @@ export class LocalLauncher implements LocalSessionLauncher {
       const venv = existsSync(join(dirname(bin), 'pyvenv.cfg')) ? dirname(bin) : bin;
       tools.push(dirname(found.at), venv);
     }
+    // Outside the box's own folder, so the box cannot write it: pasta's DNS forwarder alone.
+    const dns = join(session, 'resolv.conf');
+    writeFileSync(dns, `nameserver ${DNS_FORWARD}\n`, WRITE_ONCE);
     return boxArgs({
-      ...{ home: realpathSync(this.options.home), session, tools },
+      ...{ home: realpathSync(this.options.home), session, tools, dns },
       ...{ clone: at.clone, project: at.project, tmp: at.tmp },
       ...{ files: read.map((file) => basename(file)), denied: policy.denyRead.filter(plain) },
     });

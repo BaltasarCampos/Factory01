@@ -3,8 +3,8 @@
 // a PID namespace of its own. Only what a session needs is bound back: its clone, its temporary
 // folder and its own folder's `box/`, writable; the tools, and of the factory's clone only its git
 // folder with the object folders its alternates name, read-only: the rest of that clone is the
-// Owner's own working tree, untracked files included. The network is still the host's, until
-// 28-5c-7d.
+// Owner's own working tree, untracked files included. Its network is its own, a namespace
+// that pasta gives the internet and the host's resolver alone (net.ts, slice 28-5c-7d-1).
 //
 // The session's folder: `box/` is mounted over it, with the launcher's files the session reads
 // bound read-only into it, so the box can neither write nor create a file of the launcher's. What
@@ -45,8 +45,10 @@ export interface Layout {
   tools: readonly string[];
   /** The home paths the policy denies reading, none of which a tool's folder may show. */
   denied: readonly string[];
-  /** The resolver's file; tests name their own. */
+  /** Where the host's resolver file lies, for a test's own; default `/etc/resolv.conf`. */
   resolv?: string;
+  /** The box's own resolver file, naming pasta's DNS forwarder; bound over the host's. */
+  dns?: string;
 }
 
 interface Mount {
@@ -179,12 +181,17 @@ export function boxArgs(layout: Layout): string[] {
     );
   const tools = [...new Set(layout.tools)].filter((path) => existsSync(path) && needed(path));
   const resolv = layout.resolv ?? '/etc/resolv.conf';
-  const dns = existsSync(resolv) ? [realpathSync(resolv)].filter(needed) : [];
+  // The host's resolver may be systemd-resolved's stub on 127.0.0.53, which in the box's own
+  // network is the box itself: the box's file names pasta's forwarder where that file lies.
+  const dns =
+    layout.dns !== undefined && existsSync(resolv)
+      ? [bind('--ro-bind', realpathSync(resolv), layout.dns)]
+      : [];
   // Parents first, so a hidden folder stays hidden inside a folder reopened above it.
   const mounts = [
     ...hidden.map(hide),
     ...[...tools, ...gitFolders(project)].map(open),
-    ...dns.map((path) => bind('--ro-bind', path)),
+    ...dns,
     bind('--bind', clone),
     bind('--bind', tmp),
     bind('--bind', session, join(session, 'box')),
@@ -200,7 +207,7 @@ export function boxArgs(layout: Layout): string[] {
     // What the box shows empty stays empty: its memory has no other limit (Owner decision
     // 2026-12-20). Folders bound into it above stay as they were bound.
     ...hidden.flatMap((dir) => ['--remount-ro', dir]),
-    ...['--proc', '/proc', '--unshare-pid', '--unshare-ipc', '--unshare-uts'],
+    ...['--proc', '/proc', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-net'],
     ...['--die-with-parent', '--'],
   ];
 }
